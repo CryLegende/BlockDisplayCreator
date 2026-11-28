@@ -57,8 +57,12 @@ The commands of an interaction (`interactions.<name>.command`, run by the player
 |---|---|
 | `{x}` `{y}` `{z}` | the block coordinates the custom block was placed in (whole numbers; not where a gizmo moved the model) |
 | `{world}` | the name of its world |
+| `%customblock_x%` `%customblock_y%` `%customblock_z%` | where the block stands: the middle of its floor (decimals) |
+| `%customblock_yaw%` | the way the block faces, in degrees, as its model is drawn (snapped to the `sides-count` of its file) |
 
 For example `bdc animation play %player% open {x} {y} {z} {world}`. The same placeholders work in the place and break commands of a block.
+
+A chair sits its player with SHSit, run by the console: `/shsit seat %player% %customblock_x% %customblock_y% %customblock_z% %customblock_yaw% 0.525 -0.194` (seat 0.525 above the floor, 0.194 back toward the backrest, the player turned like the chair).
 
 A collision of a custom block is an invisible shulker that often stands in front of its click box (on a big model above all): a right click on it counts as a click on the nearest click box of that block (main hand only: the client sends one click per hand on a shulker).
 
