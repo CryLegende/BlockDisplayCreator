@@ -189,13 +189,26 @@ final class PlacedDisplay {
      * Gives the block a model, and entity ids to show it with.
      */
     void bind(DisplayModel model, NmsBridge nms) {
-        this.model = model;
-        this.entityIds = new int[model.elements.size()];
-        for (int i = 0; i < this.entityIds.length; i++) {
-            this.entityIds[i] = nms.nextEntityId();
+        int[] ids = new int[model.elements.size()];
+        for (int i = 0; i < ids.length; i++) {
+            ids[i] = nms.nextEntityId();
         }
-        if (model.hasCarrier()) {
-            this.carrierId = nms.nextEntityId();
+        bind(model, ids, model.hasCarrier() ? nms.nextEntityId() : -1);
+    }
+
+    /**
+     * Gives the block the model and the entity ids of another one shown to the same players: a placement preview that
+     * moves keeps its entities, and is teleported instead of being created again.
+     */
+    void bindAs(PlacedDisplay shown) {
+        bind(shown.model, shown.entityIds, shown.carrierId);
+    }
+
+    private void bind(DisplayModel model, int[] ids, int carrier) {
+        this.model = model;
+        this.entityIds = ids;
+        if (carrier >= 0) {
+            this.carrierId = carrier;
             this.allIds = java.util.Arrays.copyOf(this.entityIds, this.entityIds.length + 1);
             this.allIds[this.entityIds.length] = this.carrierId;
         } else {
@@ -1646,6 +1659,75 @@ final class PlacedDisplay {
             this.spawnPacket = nms.bundle(packets);
         }
         return this.spawnPacket;
+    }
+
+    // ---------- A placement preview ----------
+
+    /**
+     * The packets that make a client create the block at rest as a placement preview, each display entity given some
+     * more synced values (its outline, its glide): the carrier when the model has one, the parts, then the parts
+     * seated on the carrier. Not cached: a preview moves.
+     */
+    List<Object> previewPackets(NmsBridge nms, List<?> extra) {
+        List<DisplayModel.Element> elements = this.model.elements;
+        List<Object> packets = new ArrayList<>(elements.size() * 2 + 3);
+        double[] at = this.model.hasCarrier() ? carrierAt(null) : null;
+        if (at != null) {
+            packets.add(nms.spawnPacket(this.carrierId, UUID.randomUUID(), at[0], at[1], at[2], (float) at[4], (float) at[3], this.model.carrierType));
+        }
+        for (int i = 0; i < elements.size(); i++) {
+            DisplayModel.Element element = elements.get(i);
+            double[] pose = pose(element.pitch());
+            boolean riding = at != null && this.model.carried(i);
+            double sink = riding ? 0 : sink(i);
+            packets.add(nms.spawnPacket(this.entityIds[i], UUID.randomUUID(), riding ? at[0] : pose[0], riding ? at[1] : pose[1] - sink,
+                    riding ? at[2] : pose[2], (float) pose[4], (float) pose[3], element.type()));
+            List<?> data = upright(element) ? element.upright() : element.data();
+            if (sink > 0) {
+                // lowered, it keeps the light of the block, as when placed
+                org.bukkit.block.Block lit = this.world.getBlockAt((int) Math.floor(pose[0]), (int) Math.floor(pose[1]), (int) Math.floor(pose[2]));
+                data = nms.litValues(data, lit.getLightFromBlocks(), lit.getLightFromSky());
+            }
+            data = sent(nms, i, data);
+            List<Object> values = new ArrayList<>(data.size() + extra.size());
+            values.addAll(data);
+            values.addAll(extra);
+            packets.add(nms.dataPacket(this.entityIds[i], values));
+        }
+        if (at != null) {
+            packets.add(passengersPacket(nms));
+        }
+        return packets;
+    }
+
+    /**
+     * The packets that take a preview shown with the entity ids of this block ({@link #bindAs}) where this block
+     * stands, null when they cannot (a model riding a carrier, or one whose culling boxes differ there: on a wall and
+     * on a floor): it is then created again.
+     */
+    @org.jetbrains.annotations.Nullable
+    List<Object> previewMoves(NmsBridge nms, PlacedDisplay from) {
+        if (this.model.hasCarrier() || this.model != from.model) {
+            return null;
+        }
+        List<DisplayModel.Element> elements = this.model.elements;
+        List<Object> packets = new ArrayList<>(elements.size());
+        for (int i = 0; i < elements.size(); i++) {
+            DisplayModel.Element element = elements.get(i);
+            if (upright(element) != from.upright(element)) {
+                return null;
+            }
+            double[] pose = pose(element.pitch());
+            packets.add(nms.teleportPacket(this.entityIds[i], pose[0], pose[1] - sink(i), pose[2], (float) pose[3], (float) pose[4]));
+        }
+        return packets;
+    }
+
+    /**
+     * Where the first display entity of the block stands and how it is turned: x, y, z, yaw, pitch.
+     */
+    double[] firstPose() {
+        return pose(this.model.elements.get(0).pitch());
     }
 
     Object removePacket(NmsBridge nms) {

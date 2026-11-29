@@ -91,3 +91,19 @@ admin-aim:
   break-delay: 5
   #Whether a middle click takes the item of the model aimed at (the copy button of the gizmo works from anywhere).   By def true
   pick: true
+
+#A player holding the item of a custom block sees it where a right click would place it, before placing it: its model
+#at rest, outlined, sent to him alone, within his normal reach. Nothing is shown when the click would do something else
+#(an entity or a chest aimed at, a custom block already there). Bedrock players see none: their client draws no outline.
+placement-preview:
+  #Whether it is shown.   By def true
+  enabled: true
+  #Colour of the outline where the block can be placed.   By def "#FFFFFF"
+  color: "#FFFFFF"
+  #Colour of the outline where placing it would be refused (another's island, a protected region, a permission missing,
+  #a full chunk, a block in the way).   By def "#FF4040"
+  refused-color: "#FF4040"
+  #Ticks the preview glides over when it moves to another block or turns, 0 to jump.   By def 2
+  glide: 2
+  #Players whose name starts with this are taken for Bedrock players and see no preview. Empty for none.   By def "."
+  bedrock-prefix: "."

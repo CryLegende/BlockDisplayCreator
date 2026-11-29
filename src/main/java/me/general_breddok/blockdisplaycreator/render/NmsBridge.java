@@ -13,6 +13,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.UUID;
+import org.jetbrains.annotations.Nullable;
 
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
@@ -384,6 +385,22 @@ final class NmsBridge {
             this.createValue = value.getMethod("create", accessor, Object.class);
             this.teleportDurationAccessor = field(Class.forName("net.minecraft.world.entity.Display", true, server), "DATA_POS_ROT_INTERPOLATION_DURATION_ID");
             this.flagsAccessor = field(Class.forName("net.minecraft.world.entity.Entity", true, server), "DATA_SHARED_FLAGS_ID");
+            Object glowColor;
+            try {
+                glowColor = field(Class.forName("net.minecraft.world.entity.Display", true, server), "DATA_GLOW_COLOR_OVERRIDE_ID");
+            } catch (ReflectiveOperationException e) {
+                // the outline then takes the colour of the team, white
+                glowColor = null;
+            }
+            this.glowColorAccessor = glowColor;
+        }
+
+        @Nullable
+        private final Object glowColorAccessor;
+
+        @Nullable
+        Object glowColor(int rgb) throws ReflectiveOperationException {
+            return this.glowColorAccessor == null ? null : this.createValue.invoke(null, this.glowColorAccessor, rgb);
         }
 
         private static Object field(Class<?> type, String name) throws ReflectiveOperationException {
@@ -449,6 +466,19 @@ final class NmsBridge {
     Object flagsValue(byte flags) {
         try {
             return this.moves.flags(flags);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * The synced value that gives the outline of a glowing display a colour (red, green, blue, 8 bits each), or null on
+     * a server that names it otherwise: the outline is then white.
+     */
+    @Nullable
+    Object glowColorValue(int rgb) {
+        try {
+            return this.moves.glowColor(rgb);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }

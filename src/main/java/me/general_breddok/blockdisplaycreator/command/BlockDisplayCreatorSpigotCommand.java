@@ -1169,6 +1169,10 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
         if (action.equals("stats")) {
             // what the players close to blocks (look-at, approach, loops with a distance) cost every tick
             ChatUtil.sendMessage(sender, "&7Nearby players pass, " + renderer.attendStats());
+            String previews = renderer.previewStats();
+            if (previews != null) {
+                ChatUtil.sendMessage(sender, "&7" + previews);
+            }
             return;
         }
         int blockAt = switch (action) {

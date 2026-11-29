@@ -114,6 +114,11 @@ public final class DisplayRenderer implements Listener {
      * What operators move custom blocks with, or null on a server that cannot teleport display entities.
      */
     private GizmoManager gizmos;
+    /**
+     * What shows a player holding the item of a custom block where it would be placed, or null on a server that
+     * cannot teleport display entities.
+     */
+    private PlacementPreview preview;
 
     private final Map<UUID, Map<Long, List<PlacedDisplay>>> index = new ConcurrentHashMap<>();
     private final Map<UUID, Viewer> viewers = new HashMap<>();
@@ -450,6 +455,9 @@ public final class DisplayRenderer implements Listener {
                 renderer.gizmos = new GizmoManager(plugin, renderer, renderer.nms);
                 Bukkit.getPluginManager().registerEvents(renderer.gizmos, plugin);
                 Bukkit.getScheduler().runTaskTimer(plugin, renderer.gizmos::tick, 1L, 1L);
+                renderer.preview = new PlacementPreview(plugin, renderer, renderer.nms);
+                Bukkit.getPluginManager().registerEvents(renderer.preview, plugin);
+                Bukkit.getScheduler().runTaskTimer(plugin, renderer.preview::tick, 1L, 1L);
             } else {
                 plugin.getLogger().warning("Operators cannot move custom blocks on this server: " + renderer.nms.movesFailure());
             }
@@ -496,6 +504,18 @@ public final class DisplayRenderer implements Listener {
             this.unavailableModels.remove(name);
         }
         return model(name, location.getWorld(), location.getBlockX() >> 4, location.getBlockZ() >> 4) != null;
+    }
+
+    /**
+     * The model a placement preview of a custom block is drawn with, read from its file the first time it is needed;
+     * null while blocks are not shown through packets, or when it cannot be read.
+     */
+    @Nullable
+    synchronized DisplayModel previewModel(String name, World world, int chunkX, int chunkZ) {
+        if (!isActive()) {
+            return null;
+        }
+        return modelFor(name, world.isChunkLoaded(chunkX, chunkZ) ? world.getChunkAt(chunkX, chunkZ) : null);
     }
 
     /**
@@ -1453,6 +1473,10 @@ public final class DisplayRenderer implements Listener {
      * @param name the file read again, null for all of them
      */
     private void reloadModels(@Nullable String name) {
+        if (this.preview != null) {
+            // the previews held are shown again with the new files
+            this.preview.reloaded();
+        }
         for (Map<Long, List<PlacedDisplay>> chunks : this.shownModels.values()) {
             for (Iterator<List<PlacedDisplay>> lists = chunks.values().iterator(); lists.hasNext(); ) {
                 List<PlacedDisplay> list = lists.next();
@@ -2098,6 +2122,9 @@ public final class DisplayRenderer implements Listener {
      * Removes the display entities from the clients: the plugin is being disabled.
      */
     public synchronized void shutdown() {
+        if (this.preview != null) {
+            this.preview.clear();
+        }
         for (Map<Long, List<PlacedDisplay>> chunks : this.shownModels.values()) {
             chunks.values().forEach(list -> list.forEach(this::drop));
         }
@@ -3374,6 +3401,14 @@ public final class DisplayRenderer implements Listener {
      * pair; then the whole work of the renderer a tick, and the models shown for other plugins; then, of that work,
      * the frames played, the looks at where the players are, and the packets sent, a tick.
      */
+    /**
+     * What the placement previews cost since this was last asked, null on a server without them.
+     */
+    @Nullable
+    public String previewStats() {
+        return this.preview == null ? null : this.preview.stats();
+    }
+
     public synchronized String attendStats() {
         long ticks = Math.max(1, this.attendTicks);
         long all = Math.max(1, this.tickCount);

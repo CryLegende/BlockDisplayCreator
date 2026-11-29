@@ -72,6 +72,17 @@ A collision of a custom block is an invisible shulker that often stands in front
 
 The same holds for one placed block made unbreakable from its admin panel (below), and for the central block of a full block (`BLOCK_` models): hitting the central block no longer breaks a block its file or its panel protects.
 
+## Seeing a block before placing it
+
+A player holding the item of a custom block in his main hand sees that block where a right click would place it, before placing it: its model at rest, outlined, sent to him alone, at the reach his game mode gives him (4.5 blocks in survival, 5 in creative). It stands and turns exactly as the placement would put it: the same block, the same face (a wall, or the floor in front of it for `vertical_with_horizontal`), the yaw snapped to the sides of its file. It follows his look, and turns with him.
+
+- White outline where the block can be placed, red where placing it would be refused: a region or an island he may not build on (`place-cb`, `PLACE_CB`), `blocks-placement` and its permission, the permissions of the file, a full chunk (`max-entities-per-chunk`), a block in the way.
+- Nothing is shown when the click would do something else: no block within reach, an entity closer than the block (a click box, a mob, a frame, an armor stand), a block that opens (a chest) unless he sneaks, a custom block already there, adventure or spectator mode, an open gizmo.
+- Bedrock players (a name starting with `placement-preview.bedrock-prefix`, `.` by default, or a Floodgate UUID) see none: their client draws no outline, the model would look placed.
+- `placement-preview` in `config.yml`: `enabled`, `color` and `refused-color` (`#RRGGBB`), `glide` (ticks the preview glides over when it moves, 2).
+
+Cost: the players holding a custom block are looked at every tick, and only when they moved or turned (a still one every half second); the others every half second, or at once when they change the item held. A move sends the player alone one teleport per part, at most every two ticks. Measured after warm-up: about 3 µs a tick for a player standing with a custom block in hand, 9 µs for one turning his head all the time, nothing worth counting for the others. `/bdc animation stats` tells what the previews cost since it was last asked.
+
 ## Breaking a model and taking its item by aiming at it
 
 Those with `admin-aim.permission` (`config.yml`, `bdc.gizmo.admin` by default) act on a placed model by aiming at what it draws, the way the gizmo picks it, whether it has a click box or not (a decoration given none so that it never takes the clicks of a PvP arena):
