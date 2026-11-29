@@ -111,7 +111,7 @@ placement-preview:
 #Breaking a custom block in survival takes several hits, the way a boat does: before the last one its model rocks,
 #its top tipped away from the player, a hit sound plays and a few bits of a block fly off. Creative and spectator modes
 #break it at the first hit. At the root of a block file: "break-hits: <number>" ("break-hits: 1" for a block broken at
-#the first hit, a chest for instance), "hit-sound: <key>" and "break-particle: <block>" for its own sound and bits.
+#the first hit, a building block for instance), "hit-sound: <key>" and "break-particle: <block>" for its own sound and bits.
 #A player who may not break the block sees none of it.
 break-hits:
   #Hits it takes.   By def 3
