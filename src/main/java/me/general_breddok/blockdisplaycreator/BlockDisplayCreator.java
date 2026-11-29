@@ -233,7 +233,8 @@ public final class BlockDisplayCreator extends JavaPlugin {
         pluginManager.registerEvents(new BlockPlaceListener(), this);
         pluginManager.registerEvents(new PlayerInteractEntityListener(this.servicesManager), this);
         pluginManager.registerEvents(new BlockBreakListener(this.servicesManager), this);
-        pluginManager.registerEvents(new BlockDamageListener(), this);
+        pluginManager.registerEvents(new BlockDamageListener(this.servicesManager), this);
+        pluginManager.registerEvents(me.general_breddok.blockdisplaycreator.custom.block.BreakHits.listener(), this);
         pluginManager.registerEvents(new BlockExplodeListener(), this);
         pluginManager.registerEvents(new EntityExplodeListener(), this);
         pluginManager.registerEvents(new BlockPistonExtendListener(), this);

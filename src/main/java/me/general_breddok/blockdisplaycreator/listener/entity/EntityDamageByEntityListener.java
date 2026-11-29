@@ -3,6 +3,7 @@ package me.general_breddok.blockdisplaycreator.listener.entity;
 import me.general_breddok.blockdisplaycreator.BlockDisplayCreator;
 import me.general_breddok.blockdisplaycreator.common.BDCDependentPluginsManager;
 import me.general_breddok.blockdisplaycreator.custom.block.BDCCustomBlockConfigStorage;
+import me.general_breddok.blockdisplaycreator.custom.block.BreakHits;
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlock;
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockKey;
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockPermissions;
@@ -72,8 +73,9 @@ public class EntityDamageByEntityListener implements Listener {
     /**
      * What a hit of a player on a custom block does: breaks it, unless it is hidden from him, protected (its file says
      * {@code breakable: false}, or an administrator made it unbreakable), out of what he may break (the blocks-destruction
-     * option, regions, islands, the file's permissions). Its item drops unless he is in creative or spectator mode; the
-     * break sound plays. The same for a hit on its click box and for a swing aiming at what it draws.
+     * option, regions, islands, the file's permissions). In survival it takes several hits, the last one breaking it
+     * (see {@link BreakHits}). Its item drops unless he is in creative or spectator mode; the break sound plays. The
+     * same for a hit on its click box and for a swing aiming at what it draws.
      *
      * @param location where the block was placed, as stored on its entities
      * @param tell     whether a protected block tells him how to remove it
@@ -115,6 +117,11 @@ public class EntityDamageByEntityListener implements Listener {
         }
 
         if (!checkAccess(player, customBlock)) {
+            return false;
+        }
+
+        // in survival a block takes several hits: before the last one it only rocks
+        if (!BreakHits.breaks(player, customBlock, blockName, location)) {
             return false;
         }
 

@@ -3,7 +3,13 @@ package me.general_breddok.blockdisplaycreator.listener.block;
 import com.jeff_media.customblockdata.CustomBlockData;
 import me.general_breddok.blockdisplaycreator.BlockDisplayCreator;
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockKey;
+import me.general_breddok.blockdisplaycreator.custom.block.BreakHits;
+import me.general_breddok.blockdisplaycreator.custom.block.CustomBlock;
+import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockService;
+import me.general_breddok.blockdisplaycreator.service.ServiceManager;
 import org.bukkit.block.Block;
+import org.bukkit.entity.Player;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockDamageEvent;
@@ -14,9 +20,15 @@ import org.bukkit.event.block.BlockDamageEvent;
  * <p>
  * Such a custom block needs no interaction around it to be broken: the faces of its central block stay free, and
  * other blocks can be placed against them. The break goes through a regular block break, so that protection
- * plugins have their say.
+ * plugins have their say. In survival it takes several hits (see {@link BreakHits}).
  */
 public class BlockDamageListener implements Listener {
+
+    private final ServiceManager<String, CustomBlockService> serviceManager;
+
+    public BlockDamageListener(ServiceManager<String, CustomBlockService> serviceManager) {
+        this.serviceManager = serviceManager;
+    }
 
     @EventHandler(ignoreCancelled = true)
     public void onBlockDamage(BlockDamageEvent event) {
@@ -24,10 +36,18 @@ public class BlockDamageListener implements Listener {
         if (block.getType().getHardness() >= 0) {
             return;
         }
-        if (!new CustomBlockData(block, BlockDisplayCreator.getInstance()).has(CustomBlockKey.NAME)) {
+        String blockName = new CustomBlockData(block, BlockDisplayCreator.getInstance()).get(CustomBlockKey.NAME, PersistentDataType.STRING);
+        if (blockName == null) {
             return;
         }
         event.setCancelled(true);
-        event.getPlayer().breakBlock(block);
+        Player player = event.getPlayer();
+        // in survival a block takes several hits: each click on its central block is one, and only the last one breaks
+        // it. A player who may not break it is told so at once and never sees it rock.
+        CustomBlock customBlock = BlockBreakListener.allowed(player, block, blockName, this.serviceManager);
+        if (customBlock == null || !BreakHits.breaks(player, customBlock, blockName, block.getLocation())) {
+            return;
+        }
+        player.breakBlock(block);
     }
 }

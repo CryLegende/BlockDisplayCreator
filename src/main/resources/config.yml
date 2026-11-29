@@ -107,3 +107,49 @@ placement-preview:
   glide: 2
   #Players whose name starts with this are taken for Bedrock players and see no preview. Empty for none.   By def "."
   bedrock-prefix: "."
+
+#Breaking a custom block in survival takes several hits, the way a boat does: before the last one its model rocks,
+#its top tipped away from the player, a hit sound plays and a few bits of a block fly off. Creative and spectator modes
+#break it at the first hit. At the root of a block file: "break-hits: <number>" ("break-hits: 1" for a block broken at
+#the first hit, a chest for instance), "hit-sound: <key>" and "break-particle: <block>" for its own sound and bits.
+#A player who may not break the block sees none of it.
+break-hits:
+  #Hits it takes.   By def 3
+  hits: 3
+  #Ticks without a hit after which the count starts again.   By def 30
+  reset-ticks: 30
+  #Ticks at least between two hits that count: clicking faster does not break it sooner.   By def 5
+  min-ticks: 5
+  #How far its top tips at the first hit, in degrees.   By def 8
+  rock-degrees: 8
+  #How much further each following hit tips it, a share of the first.   By def 0.5
+  rock-growth: 0.5
+  #Ticks a rock lasts: out, back past its rest, forward again and to rest, smaller each time. 0 for no rocking.   By def 13
+  rock-ticks: 13
+  #Volume of the sound of a hit.   By def 0.5
+  volume: 0.5
+  #Pitch of the sound of a hit.   By def 0.8
+  pitch: 0.8
+  #Bits flying off at each hit, 0 for none.   By def 8
+  particles: 8
+  #Sound of a hit (a Minecraft key, none for no sound) and block its bits are made of, by the kind of the block's
+  #break sound (BLOCK_WOOD_BREAK is wood), default for the other kinds.
+  kinds:
+    wood:
+      sound: block.wood.hit
+      bits: OAK_PLANKS
+    wool:
+      sound: block.wool.hit
+      bits: WHITE_WOOL
+    stone:
+      sound: block.stone.hit
+      bits: STONE
+    metal:
+      sound: block.metal.hit
+      bits: IRON_BLOCK
+    glass:
+      sound: block.glass.hit
+      bits: GLASS
+    default:
+      sound: block.wood.hit
+      bits: OAK_PLANKS

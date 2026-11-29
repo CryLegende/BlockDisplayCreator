@@ -1151,6 +1151,72 @@ final class PlacedDisplay {
     }
 
     /**
+     * How many times a hit rocked the block: a rock left halfway by a newer hit sends nothing more.
+     */
+    int rocks;
+
+    /**
+     * Whether a hit may rock the model: at rest for everyone, nothing else moving its parts meanwhile (an animation,
+     * a loop, a spin, a {@code look-at}, a carrier, an operator moving it, a play for one player).
+     */
+    boolean rockable() {
+        if (this.model == null || this.entityIds == null || this.shownFor != null || this.gliding
+                || this.model.lookAt != null || this.carrierId >= 0 || loops() || spins() || !this.privateFor.isEmpty()) {
+            return false;
+        }
+        if (this.startedAt != null) {
+            for (int started : this.startedAt) {
+                if (started >= 0) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The model turned by a rotation of the world around a point of the world, each part getting there in some ticks;
+     * its rest pose for a null {@code turn}. Each part is turned in its own axes (a part summoned with another pitch
+     * is turned otherwise), around the point as it stands for that part at the block's size.
+     */
+    Object rockPacket(NmsBridge nms, @org.jetbrains.annotations.Nullable org.joml.Quaterniond turn, org.joml.Vector3d pivot, int ticks) {
+        List<Object> parts = new ArrayList<>(this.model.elements.size());
+        double size = scale();
+        for (int part = 0; part < this.model.elements.size(); part++) {
+            DisplayModel.Element element = this.model.elements.get(part);
+            org.bukkit.util.Transformation rest = element.transformation();
+            org.bukkit.util.Transformation pose = rest;
+            if (turn != null) {
+                double[] at = pose(element.pitch());
+                org.joml.Quaterniond back = orientation(at[3], at[4]).conjugate();
+                org.joml.Quaterniond local = new org.joml.Quaterniond(back).mul(turn).mul(orientation(at[3], at[4]));
+                org.joml.Vector3d centre = back.transform(new org.joml.Vector3d(pivot).sub(at[0], at[1], at[2])).div(size);
+                org.joml.Vector3f c = new org.joml.Vector3f((float) centre.x, (float) centre.y, (float) centre.z);
+                org.joml.Quaternionf q = new org.joml.Quaternionf((float) local.x, (float) local.y, (float) local.z, (float) local.w);
+                org.joml.Vector3f translation = new org.joml.Vector3f(rest.getTranslation()).sub(c).rotate(q).add(c);
+                pose = new org.bukkit.util.Transformation(translation, new org.joml.Quaternionf(q).mul(rest.getLeftRotation()),
+                        new org.joml.Vector3f(rest.getScale()), new org.joml.Quaternionf(rest.getRightRotation()));
+            }
+            parts.add(nms.dataPacket(this.entityIds[part], rockValues(nms, part, pose, ticks)));
+        }
+        return nms.bundle(parts);
+    }
+
+    /**
+     * The synced values that take a part to a rocked pose: its translation and first rotation only, as its clients are
+     * sent them (see {@link #sent}).
+     */
+    private List<?> rockValues(NmsBridge nms, int part, org.bukkit.util.Transformation pose, int ticks) {
+        int varying = DisplayModel.TRANSLATION | DisplayModel.LEFT_ROTATION;
+        DisplayModel.Element element = this.model.elements.get(part);
+        if (scale() == 1 && !(element.sink() > 0 && upright(element)) && !(this.model.lift > 0 && this.model.carried(part))) {
+            return nms.poseValues(pose.getTranslation(), pose.getLeftRotation(), pose.getScale(), pose.getRightRotation(), ticks, varying);
+        }
+        List<?> values = nms.poseValues(pose.getTranslation(), pose.getLeftRotation(), pose.getScale(), pose.getRightRotation(), ticks);
+        return nms.varyingValues(sent(nms, part, values), varying);
+    }
+
+    /**
      * Whether a quick turn of some ticks leaves a part of the model's {@code look-at} short of the pose of its frame (see
      * {@link #turnPacket(NmsBridge, float, float, int, PublicPoses, boolean)}): the frame takes more than twice as long.
      */

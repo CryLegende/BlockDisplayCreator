@@ -1790,6 +1790,88 @@ public final class DisplayRenderer implements Listener {
     }
 
     /**
+     * A hit that does not break the block yet: its model rocks the way a boat does, its top tipped away from the
+     * hitter around the middle of its floor, then swinging back past its rest, a little forward again and to rest,
+     * over {@code ticks}. Sent to the players who see it, nothing on the ticks in between: their clients glide
+     * between the four poses. A model something else moves (an animation, a loop, a look-at, an operator) does not
+     * rock.
+     *
+     * @param degrees how far its top tips at first
+     * @return the middle of what the model draws, in the world, for the bits of the hit; null when no model of this
+     * renderer stands there
+     */
+    @Nullable
+    public synchronized org.bukkit.util.Vector rock(Location block, Location hitter, double degrees, int ticks) {
+        if (block.getWorld() == null) {
+            return null;
+        }
+        PlacedDisplay placed = find(block.getWorld(), block.getBlockX(), block.getBlockY(), block.getBlockZ());
+        if (placed == null || placed.model == null) {
+            return null;
+        }
+        org.joml.Vector3d middle = placed.worldPoint(placed.model.centre());
+        if (degrees > 0 && ticks >= 3 && this.nms.canAnimate() && placed.rockable() && !placed.viewers.isEmpty()) {
+            org.joml.Vector3d pivot = placed.worldPoint(placed.sizeAnchor());
+            double dx = pivot.x - hitter.getX();
+            double dz = pivot.z - hitter.getZ();
+            double length = Math.sqrt(dx * dx + dz * dz);
+            if (length < 1e-3) {
+                dx = 1;
+                dz = 0;
+                length = 1;
+            }
+            // up x (direction away from the hitter): a positive turn about it tips the top away from him
+            org.joml.Vector3d axis = new org.joml.Vector3d(dz / length, 0, -dx / length);
+            double angle = Math.toRadians(degrees);
+            int rock = ++placed.rocks;
+            // each pose and the ticks the clients glide to it over: out, back past the rest, forward again, rest
+            int at = 0;
+            for (int step = 0; step < ROCK_SWINGS.length; step++) {
+                int glide = step == ROCK_SWINGS.length - 1
+                        ? Math.max(1, ticks - at)
+                        : Math.max(1, (int) Math.round(ticks * ROCK_SHARES[step]));
+                double swingAngle = angle * ROCK_SWINGS[step];
+                boolean last = step == ROCK_SWINGS.length - 1;
+                if (at == 0) {
+                    sendRock(placed, axis, pivot, swingAngle, glide);
+                } else {
+                    Bukkit.getScheduler().runTaskLater(this.plugin, () -> rockStep(placed, rock, axis, pivot, swingAngle, glide, last), at);
+                }
+                at += glide;
+            }
+        }
+        return new org.bukkit.util.Vector(middle.x, middle.y, middle.z);
+    }
+
+    /**
+     * The poses of a rock, as shares of its first tilt, and the share of its ticks each one is glided to over (the
+     * last one gets what is left): a damped swing, the way a boat rocks.
+     */
+    private static final double[] ROCK_SWINGS = {1, -0.55, 0.22, 0};
+    private static final double[] ROCK_SHARES = {0.25, 0.33, 0.25};
+
+    /**
+     * The next pose of a rock, unless a newer hit took it over or the block is gone. The rest pose is always sent: an
+     * animation started meanwhile poses again the parts it moves.
+     */
+    private synchronized void rockStep(PlacedDisplay placed, int rock, org.joml.Vector3d axis, org.joml.Vector3d pivot,
+                                       double angle, int ticks, boolean last) {
+        if (placed.rocks != rock || find(placed.world, placed.x, placed.y, placed.z) != placed || placed.model == null
+                || placed.entityIds == null || (!last && !placed.rockable())) {
+            return;
+        }
+        sendRock(placed, axis, pivot, angle, ticks);
+    }
+
+    private void sendRock(PlacedDisplay placed, org.joml.Vector3d axis, org.joml.Vector3d pivot, double angle, int ticks) {
+        org.joml.Quaterniond turn = angle == 0 ? null : new org.joml.Quaterniond().rotationAxis(angle, axis.x, axis.y, axis.z);
+        Object packet = placed.rockPacket(this.nms, turn, pivot, ticks);
+        for (Viewer viewer : placed.viewers) {
+            this.nms.send(viewer.player, packet);
+        }
+    }
+
+    /**
      * Where the item of a broken block appears: in the middle of the model, where an operator may have moved it.
      *
      * @return null when the block was not moved

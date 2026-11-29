@@ -40,56 +40,17 @@ public class BlockBreakListener implements Listener {
     public void onBlockBreak(BlockBreakEvent event) {
         Player player = event.getPlayer();
         Block block = event.getBlock();
-        Location blockLocation = block.getLocation();
-        CustomBlockData customBlockData = new CustomBlockData(block, BlockDisplayCreator.getInstance());
-        String blockName = customBlockData.get(CustomBlockKey.NAME, PersistentDataType.STRING);
+        String blockName = new CustomBlockData(block, BlockDisplayCreator.getInstance()).get(CustomBlockKey.NAME, PersistentDataType.STRING);
 
         if (blockName == null)
             return;
 
-        // the central block of a block its file says "breakable: false" of, or that an administrator made unbreakable
-        // from its gizmo: not broken by hand either (/bdc custom-block break removes it)
-        me.general_breddok.blockdisplaycreator.render.DisplayRenderer renderer = BlockDisplayCreator.getInstance().getDisplayRenderer();
-        if (!me.general_breddok.blockdisplaycreator.listener.entity.EntityDamageByEntityListener.breakable(blockName)
-                || (renderer != null && renderer.protects(blockLocation))) {
-            event.setCancelled(true);
-            if (BooleanConfigValue.BLOCKS_DESTRUCTION || player.hasPermission(DefaultPermissions.BDC.CustomBlock.BLOCKS_DESTRUCTION)) {
-                ChatUtil.sendMessage(player, StringMessagesValue.PROTECTED_BREAK
-                        .replace("%x%", String.valueOf(block.getX())).replace("%y%", String.valueOf(block.getY()))
-                        .replace("%z%", String.valueOf(block.getZ())).replace("%world%", block.getWorld().getName()));
-            }
-            return;
-        }
-
-        if (!BooleanConfigValue.BLOCKS_DESTRUCTION) {
-            if (!player.hasPermission(DefaultPermissions.BDC.CustomBlock.BLOCKS_DESTRUCTION)) {
-                ChatUtil.sendMessage(player, StringMessagesValue.PERMISSION_DENIED_BREAK);
-                // the central block stays: without it the custom block could no longer be broken
-                event.setCancelled(true);
-                return;
-            }
-        }
-
-
-        String serviceClassName = customBlockData.get(CustomBlockKey.SERVICE_CLASS, PersistentDataType.STRING);
-
-        serviceClassName = DeprecatedFeatureAdapter.checkMissingServiceClass(serviceClassName);
-
-        CustomBlockService customBlockService = serviceManager.getService(serviceClassName);
-
-        CustomBlock customBlock = customBlockService.getCustomBlock(blockLocation);
-
+        CustomBlock customBlock = allowed(player, block, blockName, this.serviceManager);
         if (customBlock == null) {
-            ChatUtil.sendMessage(player, StringMessagesValue.CUSTOM_BLOCK_NOT_FOUND.replace("%customblock_name%", blockName));
+            // the central block stays: without it the custom block could no longer be broken
             event.setCancelled(true);
             return;
         }
-
-        if (!checkAccess(player, customBlock)) {
-            event.setCancelled(true);
-            return;
-        }
-
 
         event.setDropItems(false);
 
@@ -100,9 +61,60 @@ public class BlockBreakListener implements Listener {
         }
 
         try {
-            customBlockService.breakBlock(customBlock, player, options);
+            serviceOf(block, this.serviceManager).breakBlock(customBlock, player, options);
         } catch (IllegalArgumentException ignore) {
         }
+    }
+
+    /**
+     * The custom block a player may break whose central block this is, or null after telling him why not: its file
+     * says {@code breakable: false} or an administrator made it unbreakable, the blocks-destruction option, regions,
+     * islands, the file's permissions.
+     */
+    @org.jetbrains.annotations.Nullable
+    public static CustomBlock allowed(Player player, Block block, String blockName, ServiceManager<String, CustomBlockService> serviceManager) {
+        Location blockLocation = block.getLocation();
+
+        // the central block of a block its file says "breakable: false" of, or that an administrator made unbreakable
+        // from its gizmo: not broken by hand either (/bdc custom-block break removes it)
+        me.general_breddok.blockdisplaycreator.render.DisplayRenderer renderer = BlockDisplayCreator.getInstance().getDisplayRenderer();
+        if (!me.general_breddok.blockdisplaycreator.listener.entity.EntityDamageByEntityListener.breakable(blockName)
+                || (renderer != null && renderer.protects(blockLocation))) {
+            if (BooleanConfigValue.BLOCKS_DESTRUCTION || player.hasPermission(DefaultPermissions.BDC.CustomBlock.BLOCKS_DESTRUCTION)) {
+                ChatUtil.sendMessage(player, StringMessagesValue.PROTECTED_BREAK
+                        .replace("%x%", String.valueOf(block.getX())).replace("%y%", String.valueOf(block.getY()))
+                        .replace("%z%", String.valueOf(block.getZ())).replace("%world%", block.getWorld().getName()));
+            }
+            return null;
+        }
+
+        if (!BooleanConfigValue.BLOCKS_DESTRUCTION) {
+            if (!player.hasPermission(DefaultPermissions.BDC.CustomBlock.BLOCKS_DESTRUCTION)) {
+                ChatUtil.sendMessage(player, StringMessagesValue.PERMISSION_DENIED_BREAK);
+                return null;
+            }
+        }
+
+        CustomBlock customBlock = serviceOf(block, serviceManager).getCustomBlock(blockLocation);
+
+        if (customBlock == null) {
+            ChatUtil.sendMessage(player, StringMessagesValue.CUSTOM_BLOCK_NOT_FOUND.replace("%customblock_name%", blockName));
+            return null;
+        }
+
+        if (!checkAccess(player, customBlock)) {
+            return null;
+        }
+
+        return customBlock;
+    }
+
+    /**
+     * The service of the custom block whose central block this is.
+     */
+    static CustomBlockService serviceOf(Block block, ServiceManager<String, CustomBlockService> serviceManager) {
+        String serviceClassName = new CustomBlockData(block, BlockDisplayCreator.getInstance()).get(CustomBlockKey.SERVICE_CLASS, PersistentDataType.STRING);
+        return serviceManager.getService(DeprecatedFeatureAdapter.checkMissingServiceClass(serviceClassName));
     }
 
     private static boolean checkAccess(Player player, CustomBlock customBlock) {
