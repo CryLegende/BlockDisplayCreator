@@ -156,11 +156,13 @@ public class PlayerInteractEntityListener implements Listener {
 
         CustomBlockInteractEvent customBlockInteractEvent = new CustomBlockInteractEvent(customBlock, player, interaction, configuredInteraction, hand);
 
+        // refused by a plugin listening to the custom event (a machine answering the click itself) or not, it stays
+        // the click of a custom block: no other protection acts on it or answers it
+        event.setCancelled(true);
+
         if (!EventUtil.call(customBlockInteractEvent)) {
             return;
         }
-
-        event.setCancelled(true);
 
         customBlock.handleClick(configuredInteraction, interaction, player, new CustomBlockPlaceholder(customBlock), new InteractionPlaceholder(interaction));
 
