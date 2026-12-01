@@ -45,7 +45,7 @@ import java.util.logging.Level;
  * Lets players move custom blocks shown through packets where they may build: shift + right click on a block shows
  * or hides its {@link Gizmo}, and while it is shown nothing else the player clicks has an effect in the world.
  * Where the player may place and break custom blocks (WorldGuard regions, island privileges, the block's own
- * permissions, operators' bypass) he may move them, within that same place.
+ * permissions, operators' bypass) and WorldGuard lets him build, he may move them, within that same place.
  */
 public final class GizmoManager implements Listener {
 
@@ -58,6 +58,12 @@ public final class GizmoManager implements Listener {
      * {@link AdminMenu}), and to move the blocks an administrator locked.
      */
     public static final String ADMIN_PERMISSION = "bdc.gizmo.admin";
+    /**
+     * The permission to move custom blocks where WorldGuard does not let the player build (a world whose global region
+     * denies build, for instance), given to nobody by default. The flags place-cb and break-cb, islands and the
+     * permissions of the block's file still decide.
+     */
+    public static final String ANYWHERE_PERMISSION = "bdc.gizmo.anywhere";
 
     private final BlockDisplayCreator plugin;
     private final DisplayRenderer renderer;
@@ -225,14 +231,21 @@ public final class GizmoManager implements Listener {
     }
 
     /**
-     * Whether the player may move this block, or leave it at this place: where he may place and break custom blocks.
+     * Whether the player may move this block, or leave it at this place: where he may place and break custom blocks,
+     * and, with WorldGuard, where WorldGuard itself lets him build ({@link #ANYWHERE_PERMISSION} waives that test).
      */
     boolean mayEditAt(Player player, PlacedDisplay placed, Location where) {
         BDCDependentPluginsManager dependent = this.plugin.getDependentPluginsManager();
-        if (dependent.isWorldGuardAvailable()
-                && !(WGRegionAccessChecker.checkRegionAccess(where, WGRegionFlags.PLACE_CB, player)
-                && WGRegionAccessChecker.checkRegionAccess(where, WGRegionFlags.BREAK_CB, player))) {
-            return false;
+        if (dependent.isWorldGuardAvailable()) {
+            if (!(WGRegionAccessChecker.checkRegionAccess(where, WGRegionFlags.PLACE_CB, player)
+                    && WGRegionAccessChecker.checkRegionAccess(where, WGRegionFlags.BREAK_CB, player))) {
+                return false;
+            }
+            // the flags above are not read where no region applies, so a world whose global region denies build
+            // would leave its decorations to everyone
+            if (!player.hasPermission(ANYWHERE_PERMISSION) && !WGRegionAccessChecker.mayBuild(where, player)) {
+                return false;
+            }
         }
         if (dependent.isSuperiorSkyblockAvailable()
                 && !(SSBIslandAccessChecker.checkIslandAccess(where, SSBIslandPrivileges.PLACE_CB, player)

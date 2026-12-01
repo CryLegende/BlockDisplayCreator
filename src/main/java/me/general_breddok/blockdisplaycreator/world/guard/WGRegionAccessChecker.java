@@ -4,8 +4,11 @@ import com.sk89q.worldedit.bukkit.BukkitAdapter;
 import com.sk89q.worldguard.LocalPlayer;
 import com.sk89q.worldguard.WorldGuard;
 import com.sk89q.worldguard.bukkit.WorldGuardPlugin;
+import com.sk89q.worldguard.internal.platform.WorldGuardPlatform;
 import com.sk89q.worldguard.protection.ApplicableRegionSet;
+import com.sk89q.worldguard.protection.flags.Flags;
 import com.sk89q.worldguard.protection.flags.StateFlag;
+import com.sk89q.worldguard.protection.regions.RegionQuery;
 import lombok.experimental.UtilityClass;
 import me.general_breddok.blockdisplaycreator.permission.DefaultPermissions;
 import org.bukkit.Location;
@@ -52,5 +55,28 @@ public class WGRegionAccessChecker {
             state = flag.getDefault();
 
         return state == StateFlag.State.ALLOW;
+    }
+
+    /**
+     * Whether WorldGuard itself lets a player build at a location: whether it would let him place a block there and
+     * break one. It reads the build, block-place and block-break flags of the regions there and of the global region
+     * (a world whose global region denies build denies it, even where no other region applies), honours the members of
+     * those regions, and WorldGuard's own bypass: the worldguard.region.bypass.&lt;world&gt; permission, operators while
+     * op-permissions is on, unless /rg bypass turned it off.
+     */
+    public boolean mayBuild(@NotNull Location location, Player player) {
+        if (location.getWorld() == null || player == null)
+            return true;
+
+        LocalPlayer localPlayer = WorldGuardPlugin.inst().wrapPlayer(player);
+        WorldGuardPlatform platform = WorldGuard.getInstance().getPlatform();
+
+        if (platform.getSessionManager().hasBypass(localPlayer, BukkitAdapter.adapt(location.getWorld())))
+            return true;
+
+        RegionQuery query = platform.getRegionContainer().createQuery();
+        com.sk89q.worldedit.util.Location at = BukkitAdapter.adapt(location);
+
+        return query.testBuild(at, localPlayer, Flags.BLOCK_PLACE) && query.testBuild(at, localPlayer, Flags.BLOCK_BREAK);
     }
 }
