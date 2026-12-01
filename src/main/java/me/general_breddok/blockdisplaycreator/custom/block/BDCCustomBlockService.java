@@ -296,7 +296,12 @@ public class BDCCustomBlockService implements CustomBlockService {
         if (this.isCustomBlockOnLocation(location)) {
             // If the option is set, break the existing custom block, otherwise throw an error
             if (replaceCustomBlock) {
-                this.breakBlock(this.getCustomBlock(location), player);
+                if (!this.breakBlock(this.getCustomBlock(location), player)) {
+                    // A plugin refused the break (a machine in use, for example): the block stays as it was and
+                    // nothing is placed over it, otherwise its data would be overwritten under its own entities
+                    block.setType(originalMaterial);
+                    throw new IllegalArgumentException(locationPlaceholder.apply(StringMessagesValue.CUSTOM_BLOCK_PLACE_FAIL_REASON_CUSTOM_BLOCK_PRESENT));
+                }
             } else {
                 throw new IllegalArgumentException(locationPlaceholder.apply(StringMessagesValue.CUSTOM_BLOCK_PLACE_FAIL_REASON_CUSTOM_BLOCK_PRESENT));
             }

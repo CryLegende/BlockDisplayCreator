@@ -291,7 +291,10 @@ public class BDCCustomBlock extends BDCAbstractCustomBlock implements CustomBloc
 
         if (service.isCustomBlockOnLocation(location)) {
             if (replaceCustomBlock) {
-                service.breakBlock(service.getCustomBlock(location), null);
+                // a plugin refused the break: the block there stays, this one does not move onto it
+                if (!service.breakBlock(service.getCustomBlock(location), null)) {
+                    return;
+                }
             } else {
                 return;
             }
