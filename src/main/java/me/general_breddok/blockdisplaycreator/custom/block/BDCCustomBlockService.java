@@ -35,6 +35,7 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.*;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataContainer;
@@ -277,6 +278,8 @@ public class BDCCustomBlockService implements CustomBlockService {
 
         Block block = location.getBlock();
         Material originalMaterial = block.getType();
+        // the whole state (waterlogged, light level...), to put the block back exactly as it was if nothing is placed
+        BlockData originalData = block.getBlockData();
 
         // Check if a solid material is present at the location
         if (!(WorldSelection.isEphemeral(originalMaterial) || WorldSelection.isSingleLayerSnow(block))) {
@@ -299,7 +302,7 @@ public class BDCCustomBlockService implements CustomBlockService {
                 if (!this.breakBlock(this.getCustomBlock(location), player)) {
                     // A plugin refused the break (a machine in use, for example): the block stays as it was and
                     // nothing is placed over it, otherwise its data would be overwritten under its own entities
-                    block.setType(originalMaterial);
+                    block.setBlockData(originalData, false);
                     throw new IllegalArgumentException(locationPlaceholder.apply(StringMessagesValue.CUSTOM_BLOCK_PLACE_FAIL_REASON_CUSTOM_BLOCK_PRESENT));
                 }
             } else {
@@ -317,7 +320,7 @@ public class BDCCustomBlockService implements CustomBlockService {
 
         // If no display entities were summoned, something went wrong - revert the block change and log an error
         if (packetDisplay ? !renderer.prepare(abstractCustomBlock.getName(), location) : displays.isEmpty()) {
-            block.setType(originalMaterial);
+            block.setBlockData(originalData, false);
             ChatUtil.log("&6[BlockDisplayCreator] &4Something went wrong, custom block at location " + location.getBlockX() + " " + location.getBlockY() + " " + location.getBlockZ() + " in %s world was not placed due to missing display entities. You may have specified the spawn command incorrectly.", world.getName());
             return null;
         }
