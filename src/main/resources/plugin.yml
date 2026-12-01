@@ -48,8 +48,12 @@ permissions:
     default: op
 
   bdc.gizmo:
-    description: Allows players to move and turn custom blocks shown through packets (shift + right click on one), where they may place and break custom blocks
+    description: Allows players to move and turn custom blocks shown through packets (shift + right click on one), where they may place and break custom blocks and, with WorldGuard, where WorldGuard lets them build
     default: true
+
+  bdc.gizmo.anywhere:
+    description: Allows players to move and turn custom blocks with the gizmo where WorldGuard does not let them build (a world whose __global__ region denies build), the place-cb and break-cb flags, islands and the permissions of the file still deciding
+    default: false
 
   bdc.bypass.wg:
     description: Allows players to bypass WorldGuard region checks for custom blocks
