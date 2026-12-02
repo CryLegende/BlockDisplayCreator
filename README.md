@@ -36,6 +36,8 @@ Branch `skyhand` of this fork. On top of the plugin above, custom blocks can be 
 - `/bdc animation play|stop|list ...` plays an animation of a placed block for chosen players or for everyone.
 - `/bdc custom-block place <block> <x> <y> <z> [world] [face] [yaw] [options]` places a block from a player, a command block or the console.
 
+The frames of a loop only send each part what changed since the previous frame that moved it (`animation-frame-deltas` in `config.yml`, `true` by default, read again at `/bdc reload`): a field of the pose or the interpolation duration that is the same as in that frame is left out, and the client keeps it. The start of the interpolation always goes, and so does at least one field of the pose, as a client works out where it interpolates from when one is written. A part that another animation also moves, or that a `look-at` turns towards a player, is sent whole as before, and so is every part a client may not hold the previous frame for (a player who just came in range, an animation played for him alone, a block that was moved or resized): its next frame goes whole to everyone, then the deltas go on. `false` sends every frame whole.
+
 ## Placing from the console
 
 ```

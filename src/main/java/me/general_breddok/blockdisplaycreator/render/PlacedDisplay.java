@@ -88,6 +88,21 @@ final class PlacedDisplay {
     private Object[][] unturnedFramePackets;
     private Object[] restPackets;
     /**
+     * The frames of the loops that move each part by what the previous frame left (see {@link DisplayModel#deltas}), and
+     * the same without the parts of the model's {@code look-at}.
+     */
+    private Object[][] deltaPackets;
+    private Object[][] unturnedDeltaPackets;
+    /**
+     * For each part whose loop frames are sent as deltas, whether some client may hold something else than the previous
+     * frame of its loop left: it was just sent the part, or a pose of it that is not a frame (the block was shown, put back
+     * at rest, taken to where the loops have it, moved or resized), or it was not sent the frames since (an animation
+     * played for him alone, a loop too far from him). The next frame of the part is then sent whole, to everyone: a client
+     * of the block that was sent it before has a frame that needs nothing more. Null while no part has a delta.
+     */
+    private boolean[] unsure;
+    private int unsureCount;
+    /**
      * Whether the block is among those the renderer checks the players close to (its model has a {@code look-at} or
      * an {@code approach} animation, and someone sees it).
      */
@@ -227,7 +242,10 @@ final class PlacedDisplay {
         this.lastFrame = new int[animations];
         this.framePackets = new Object[animations][];
         this.unturnedFramePackets = new Object[animations][];
+        this.deltaPackets = new Object[animations][];
+        this.unturnedDeltaPackets = new Object[animations][];
         this.restPackets = new Object[animations];
+        resetUnsure();
         java.util.Arrays.fill(this.startedAt, -1);
         java.util.Arrays.fill(this.lastFrame, -1);
         this.lookCentre = null;
@@ -262,9 +280,68 @@ final class PlacedDisplay {
         this.privateStamp++;
         this.framePackets = new Object[model.animations.size()][];
         this.unturnedFramePackets = new Object[model.animations.size()][];
+        this.deltaPackets = new Object[model.animations.size()][];
+        this.unturnedDeltaPackets = new Object[model.animations.size()][];
         this.restPackets = new Object[model.animations.size()];
         this.rootPackets = new Object[model.animations.size()][];
         this.rootGlidePackets = new Object[model.animations.size()][];
+        // the clients hold the frames of the animations as they were
+        resetUnsure();
+    }
+
+    /**
+     * Every part sent as deltas is unsure: its next frame goes whole.
+     */
+    private void resetUnsure() {
+        this.unsure = this.model.deltas == null ? null : new boolean[this.entityIds.length];
+        this.unsureCount = 0;
+        unsureAll();
+    }
+
+    /**
+     * Notes that some clients may hold something else for every part than what its previous frame left.
+     */
+    void unsureAll() {
+        if (this.unsure != null) {
+            for (int part = 0; part < this.unsure.length; part++) {
+                if (this.model.deltaParts[part] && !this.unsure[part]) {
+                    this.unsure[part] = true;
+                    this.unsureCount++;
+                }
+            }
+        }
+    }
+
+    /**
+     * Notes that some clients may hold something else for some parts than what their previous frame left.
+     */
+    private void unsure(int[] parts) {
+        if (this.unsure != null) {
+            for (int part : parts) {
+                unsure(part);
+            }
+        }
+    }
+
+    private void unsure(int part) {
+        if (this.unsure != null && this.model.deltaParts[part] && !this.unsure[part]) {
+            this.unsure[part] = true;
+            this.unsureCount++;
+        }
+    }
+
+    /**
+     * The frame of a loop has been sent to everyone it goes to: the parts it moves are sure again.
+     */
+    void settle(int animation, int frame) {
+        if (this.unsureCount > 0) {
+            for (int part : this.model.animations.get(animation).frames[frame].parts()) {
+                if (this.unsure[part]) {
+                    this.unsure[part] = false;
+                    this.unsureCount--;
+                }
+            }
+        }
     }
 
     /**
@@ -294,6 +371,7 @@ final class PlacedDisplay {
             return restPacket(nms, animation);
         }
         int[] touched = this.model.animations.get(animation).touched;
+        unsure(touched);
         List<Object> parts = new ArrayList<>(touched.length);
         for (int part : touched) {
             if (lookAt != null && lookAt.turns(part) || skip != null && skip[part]) {
@@ -310,6 +388,7 @@ final class PlacedDisplay {
      * The packet that puts the parts an animation moves back at rest at once.
      */
     Object restPacket(NmsBridge nms, int animation) {
+        unsure(this.model.animations.get(animation).touched);
         if (this.restPackets[animation] == null) {
             int[] touched = this.model.animations.get(animation).touched;
             List<Object> parts = new ArrayList<>(touched.length);
@@ -409,6 +488,62 @@ final class PlacedDisplay {
     }
 
     /**
+     * The packet that starts the parts of a frame of a loop towards their pose, as {@link #framePacket}, but each part is
+     * sent only the fields the frame changes from the previous frame of the loop that moved it ({@link DisplayModel#deltas}):
+     * a client that holds that frame is left with exactly the pose of this one. A part some client may not hold it for
+     * (see {@code unsure}) is sent whole. Only the loops are sent so: the frames of the other animations, and those of a
+     * loop without deltas, are those of {@link #framePacket}.
+     * <p>
+     * Whoever sends it calls {@link #settle} once every client it goes to has been sent it.
+     *
+     * @param skip the parts left out (see {@link #busyParts}), null for none
+     * @return null when the frame moves nothing
+     */
+    Object loopFramePacket(NmsBridge nms, int animation, int frame, boolean unturned, boolean @org.jetbrains.annotations.Nullable [] skip) {
+        byte[] masks = this.model.deltas == null || this.model.deltas[animation] == null ? null : this.model.deltas[animation][frame];
+        if (masks == null) {
+            return framePacket(nms, animation, frame, unturned, skip);
+        }
+        LookAt lookAt = unturned ? this.model.lookAt : null;
+        DisplayAnimation.Frame played = this.model.animations.get(animation).frames[frame];
+        boolean mixed = false;
+        if (this.unsureCount > 0) {
+            for (int part : played.parts()) {
+                mixed |= this.unsure[part];
+            }
+        }
+        if (skip != null || mixed) {
+            // made afresh: the parts a client may not hold go whole
+            return loopFrame(nms, played, masks, lookAt, skip, mixed);
+        }
+        Object[][] all = lookAt != null ? this.unturnedDeltaPackets : this.deltaPackets;
+        Object[] packets = all[animation];
+        if (packets == null) {
+            packets = all[animation] = new Object[this.model.animations.get(animation).frames.length];
+        }
+        if (packets[frame] == null) {
+            Object packet = loopFrame(nms, played, masks, lookAt, null, false);
+            packets[frame] = packet == null ? NOTHING : packet;
+        }
+        return packets[frame] == NOTHING ? null : packets[frame];
+    }
+
+    private Object loopFrame(NmsBridge nms, DisplayAnimation.Frame played, byte[] masks, @org.jetbrains.annotations.Nullable LookAt lookAt,
+                             boolean @org.jetbrains.annotations.Nullable [] skip, boolean wholeWhenUnsure) {
+        List<Object> parts = new ArrayList<>(played.parts().length);
+        for (int i = 0; i < played.parts().length; i++) {
+            int part = played.parts()[i];
+            int varying = this.model.varying[part];
+            if (varying != 0 && (skip == null || !skip[part]) && (lookAt == null || !lookAt.turns(part))) {
+                int fields = wholeWhenUnsure && this.unsure[part] ? varying | DisplayModel.DURATION : masks[i];
+                // the fields are left out once the values are sized and raised: those add a missing scale or translation
+                parts.add(nms.dataPacket(this.entityIds[part], nms.frameValues(sent(nms, part, played.moving()[i]), fields)));
+            }
+        }
+        return parts.isEmpty() ? null : nms.bundle(parts);
+    }
+
+    /**
      * The packet that puts a client that just received the block at rest where an animation has taken it: the
      * poses of its frames up to the given one, applied at once.
      * <p>
@@ -433,6 +568,8 @@ final class PlacedDisplay {
      */
     Object catchUpPacket(NmsBridge nms, int animation, int lastFrame, boolean unturned, boolean @org.jetbrains.annotations.Nullable [] skip) {
         DisplayAnimation.Frame[] frames = this.model.animations.get(animation).frames;
+        // the parts no frame up to the last one has moved stay as they are
+        unsure(this.model.animations.get(animation).touched);
         boolean[] posed = skip == null ? new boolean[this.entityIds.length] : skip.clone();
         if (unturned && this.model.lookAt != null) {
             for (int part : this.model.lookAt.parts) {
@@ -481,6 +618,8 @@ final class PlacedDisplay {
                         boolean @org.jetbrains.annotations.Nullable [] skip) {
         DisplayAnimation loop = this.model.animations.get(animation);
         DisplayAnimation.Frame[] frames = loop.frames;
+        // a part none of the frames reached stays where it was
+        unsure(loop.touched);
         boolean[] posed = skip == null ? new boolean[this.entityIds.length] : skip.clone();
         if (unturned && this.model.lookAt != null) {
             for (int part : this.model.lookAt.parts) {
@@ -812,7 +951,11 @@ final class PlacedDisplay {
             // the carrier for the way the block was turned
             java.util.Arrays.fill(this.framePackets, null);
             java.util.Arrays.fill(this.unturnedFramePackets, null);
+            java.util.Arrays.fill(this.deltaPackets, null);
+            java.util.Arrays.fill(this.unturnedDeltaPackets, null);
             java.util.Arrays.fill(this.restPackets, null);
+            // the clients hold the poses of the old size, and are sent the parts at rest at the new one
+            unsureAll();
         }
     }
 
@@ -1180,6 +1323,7 @@ final class PlacedDisplay {
      * is turned otherwise), around the point as it stands for that part at the block's size.
      */
     Object rockPacket(NmsBridge nms, @org.jetbrains.annotations.Nullable org.joml.Quaterniond turn, org.joml.Vector3d pivot, int ticks) {
+        unsureAll();
         List<Object> parts = new ArrayList<>(this.model.elements.size());
         double size = scale();
         for (int part = 0; part < this.model.elements.size(); part++) {
@@ -1454,6 +1598,7 @@ final class PlacedDisplay {
      * The packet that takes some parts gliding to given poses, unturned.
      */
     Object posesPacket(NmsBridge nms, int[] parts, PublicPoses poses) {
+        unsure(parts);
         List<Object> packets = new ArrayList<>(parts.length);
         for (int p = 0; p < parts.length; p++) {
             org.bukkit.util.Transformation target = poses.targets()[p] != null || poses.jumps()[p] != null ? poses.targets()[p]
@@ -1622,6 +1767,7 @@ final class PlacedDisplay {
      */
     Object spawnPacket(NmsBridge nms, org.joml.Vector3f offset, int glide, float spin) {
         boolean spinning = !Float.isNaN(spin) && this.model.spin != null;
+        unsureAll();
         if (!this.model.hasCarrier() && !spinning) {
             return spawnPacket(nms);
         }
@@ -1702,6 +1848,8 @@ final class PlacedDisplay {
      * The packet that makes a client create every display entity of the block, in one frame.
      */
     Object spawnPacket(NmsBridge nms) {
+        // a client that is sent the block holds its parts at rest
+        unsureAll();
         if (this.spawnPacket == null) {
             List<DisplayModel.Element> elements = this.model.elements;
             List<Object> packets = new ArrayList<>(elements.size() * 2);
@@ -1735,6 +1883,7 @@ final class PlacedDisplay {
      * seated on the carrier. Not cached: a preview moves.
      */
     List<Object> previewPackets(NmsBridge nms, List<?> extra) {
+        unsureAll();
         List<DisplayModel.Element> elements = this.model.elements;
         List<Object> packets = new ArrayList<>(elements.size() * 2 + 3);
         double[] at = this.model.hasCarrier() ? carrierAt(null) : null;

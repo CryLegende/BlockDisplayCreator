@@ -27,6 +27,13 @@ animation-optimisation: true
 #An animation keeps its frames as written with ease: false in its section.   By def true
 animation-easing: true
 
+#If set to true, a frame of a loop sends each part only what changed since the previous frame that moved it: the fields of its
+#pose (translation, rotations, scale) and the interpolation duration that are the same are left out, the client keeps them. A player
+#who was not sent the previous frame (he just came in range, an animation was played for him alone, the block was moved or resized)
+#gets the next frame of the part whole, so every client ends with the same pose. Set to false to send every frame whole, as
+#before (applies at the next /bdc reload).   By def true
+animation-frame-deltas: true
+
 #The most particles one entry of the particles of an animation shows at once, whatever its count: it keeps the games of the players
 #who see a block from drawing too many.   By def 64
 animation-particles-max: 64

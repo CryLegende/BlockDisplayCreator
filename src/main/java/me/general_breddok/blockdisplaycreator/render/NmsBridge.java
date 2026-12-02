@@ -509,6 +509,7 @@ final class NmsBridge {
         /**
          * The ids of the four fields of a transformation, as the synced values give them.
          */
+        private final int durationId;
         private final int translationId;
         private final int scaleId;
         private final int leftRotationId;
@@ -550,6 +551,7 @@ final class NmsBridge {
             this.accessorId = accessor.getMethod("id");
             this.valueId = value.getMethod("id");
             this.valueOf = value.getMethod("value");
+            this.durationId = (Integer) this.accessorId.invoke(this.durationAccessor);
             this.translationId = (Integer) this.accessorId.invoke(this.translationAccessor);
             this.scaleId = (Integer) this.accessorId.invoke(this.scaleAccessor);
             this.leftRotationId = (Integer) this.accessorId.invoke(this.leftRotationAccessor);
@@ -557,22 +559,57 @@ final class NmsBridge {
         }
 
         /**
-         * The synced values of a pose without the fields of its transformation that are not in {@code varying}: the
-         * start and the duration of the interpolation, and anything else, stay.
+         * The synced values of a pose without the fields that are not in {@code fields}: those of its transformation
+         * ({@link DisplayModel#TRANSLATION} and the others) and its interpolation duration ({@link DisplayModel#DURATION}).
+         * The start of the interpolation, and anything else, stay.
          */
-        List<?> varyingOnly(List<?> values, int varying) throws ReflectiveOperationException {
+        List<?> varyingOnly(List<?> values, int fields) throws ReflectiveOperationException {
             List<Object> out = new java.util.ArrayList<>(values.size());
             for (Object value : values) {
                 int id = (Integer) this.valueId.invoke(value);
-                int field = id == this.translationId ? DisplayModel.TRANSLATION
-                        : id == this.scaleId ? DisplayModel.SCALE
-                        : id == this.leftRotationId ? DisplayModel.LEFT_ROTATION
-                        : id == this.rightRotationId ? DisplayModel.RIGHT_ROTATION : 0;
-                if (field == 0 || (varying & field) != 0) {
+                int field = fieldOf(id);
+                if (field == 0 || (fields & field) != 0) {
                     out.add(value);
                 }
             }
             return List.copyOf(out);
+        }
+
+        /**
+         * The field of a pose a synced value is, 0 for any other.
+         */
+        private int fieldOf(int id) {
+            return id == this.translationId ? DisplayModel.TRANSLATION
+                    : id == this.scaleId ? DisplayModel.SCALE
+                    : id == this.leftRotationId ? DisplayModel.LEFT_ROTATION
+                    : id == this.rightRotationId ? DisplayModel.RIGHT_ROTATION
+                    : id == this.durationId ? DisplayModel.DURATION : 0;
+        }
+
+        /**
+         * The fields (bits of {@link DisplayModel#TRANSLATION}, {@link DisplayModel#DURATION} and the others) in which
+         * two poses differ, compared exactly (the bits of each number). Every field when they cannot be told apart: two
+         * lists that do not hold the same synced values in the same order.
+         */
+        int changed(List<?> before, List<?> after) throws ReflectiveOperationException {
+            if (before.size() != after.size()) {
+                return DisplayModel.WHOLE_POSE | DisplayModel.DURATION;
+            }
+            int changed = 0;
+            for (int i = 0; i < before.size(); i++) {
+                int id = (Integer) this.valueId.invoke(after.get(i));
+                if (id != (Integer) this.valueId.invoke(before.get(i))) {
+                    // not the same synced values in the same order: nothing can be said
+                    return DisplayModel.WHOLE_POSE | DisplayModel.DURATION;
+                }
+                int field = fieldOf(id);
+                // a synced value is a record: equal when its id, its serializer and its value are (a vector or a rotation by
+                // the bits of its numbers)
+                if (field != 0 && !after.get(i).equals(before.get(i))) {
+                    changed |= field;
+                }
+            }
+            return changed;
         }
 
         /**
@@ -800,13 +837,38 @@ final class NmsBridge {
      * unchanged on a server that does not allow it.
      */
     List<?> varyingValues(List<?> values, int varying) {
-        if (this.poses == null || (varying & DisplayModel.WHOLE_POSE) == DisplayModel.WHOLE_POSE) {
+        return frameValues(values, varying | DisplayModel.DURATION);
+    }
+
+    /**
+     * The synced values of a pose with only the fields in {@code fields}: those of its transformation (bits of
+     * {@link DisplayModel#TRANSLATION} and the others) and its interpolation duration ({@link DisplayModel#DURATION});
+     * the start of the interpolation stays. The client keeps the fields it is not sent. Returned unchanged on a server
+     * that does not allow it.
+     */
+    List<?> frameValues(List<?> values, int fields) {
+        if (this.poses == null || (fields & (DisplayModel.WHOLE_POSE | DisplayModel.DURATION)) == (DisplayModel.WHOLE_POSE | DisplayModel.DURATION)) {
             return values;
         }
         try {
-            return this.poses.varyingOnly(values, varying);
+            return this.poses.varyingOnly(values, fields);
         } catch (ReflectiveOperationException | ClassCastException e) {
             return values;
+        }
+    }
+
+    /**
+     * The fields (bits of {@link DisplayModel#TRANSLATION}, {@link DisplayModel#DURATION} and the others) a pose
+     * changes in a client that holds another, as the server would send them; every field when it cannot tell.
+     */
+    int changedFields(List<?> before, List<?> after) {
+        if (this.poses == null) {
+            return DisplayModel.WHOLE_POSE | DisplayModel.DURATION;
+        }
+        try {
+            return this.poses.changed(before, after);
+        } catch (ReflectiveOperationException | ClassCastException e) {
+            return DisplayModel.WHOLE_POSE | DisplayModel.DURATION;
         }
     }
 

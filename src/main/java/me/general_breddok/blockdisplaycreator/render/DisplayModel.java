@@ -78,6 +78,24 @@ final class DisplayModel {
      */
     final byte[] varying;
     /**
+     * For each animation that is a loop, for each of its frames, for each part the frame moves (in the order of
+     * {@link DisplayAnimation.Frame#parts()}), the fields a frame sends that part ({@link #TRANSLATION}, {@link #SCALE},
+     * {@link #LEFT_ROTATION}, {@link #RIGHT_ROTATION} and {@link #DURATION}): the fields of its {@link #varying} the
+     * frame changes from the previous frame of the same animation that moves the part (the last one for the first, a loop
+     * goes round), and the duration when it differs from that frame's, nothing else. At least one field of the
+     * transformation always goes (a client works out the pose it interpolates from when one is written, not when only the
+     * start is). A client that holds the previous frame has then exactly the pose the whole frame gives; one that does not
+     * must be sent the whole frame ({@link PlacedDisplay#loopFramePacket}). A part that other animations move, turn
+     * towards a player, or never leaves its rest is sent whole. Null for an animation that is no loop, and for every one
+     * with {@code animation-frame-deltas: false}.
+     */
+    final byte[][][] deltas;
+    /**
+     * For each entity, whether its loop frames are sent as {@link #deltas}: a loop and no other animation moves it, and
+     * nothing turns it towards a player.
+     */
+    final boolean[] deltaParts;
+    /**
      * Its file's {@code look-at}: parts turned towards each player close by, or null.
      */
     final LookAt lookAt;
@@ -167,12 +185,18 @@ final class DisplayModel {
     static final int LEFT_ROTATION = 4;
     static final int RIGHT_ROTATION = 8;
     static final int WHOLE_POSE = TRANSLATION | SCALE | LEFT_ROTATION | RIGHT_ROTATION;
+    /**
+     * The interpolation duration, as a field of a frame beside those of the transformation (see {@link #deltas}).
+     */
+    static final int DURATION = 16;
 
     private DisplayModel(AbstractCustomBlock definition, List<Element> elements, List<DisplayAnimation> animations, int viewDistance,
                          int viewAbove, int viewBelow, List<Condition> visibleIf, byte[] varying, LookAt lookAt, boolean[] composesLook, boolean[] carried,
-                         Object carrierType, float lift, Spin spin) {
+                         Object carrierType, float lift, Spin spin, NmsBridge nms) {
         this.spin = spin;
         this.varying = varying;
+        this.deltaParts = deltaParts(animations, varying, lookAt, elements.size());
+        this.deltas = deltas(nms, animations, varying, this.deltaParts);
         this.lookAt = lookAt;
         this.carried = carried;
         this.carrierType = carrierType;
@@ -216,11 +240,11 @@ final class DisplayModel {
     /**
      * The same model with other animations (as many, in the same order): its entities do not change.
      */
-    DisplayModel withAnimations(List<DisplayAnimation> animations) {
-        return new DisplayModel(this, animations);
+    DisplayModel withAnimations(List<DisplayAnimation> animations, NmsBridge nms) {
+        return new DisplayModel(this, animations, nms);
     }
 
-    private DisplayModel(DisplayModel model, List<DisplayAnimation> animations) {
+    private DisplayModel(DisplayModel model, List<DisplayAnimation> animations, NmsBridge nms) {
         this.name = model.name;
         this.sidesCount = model.sidesCount;
         this.translationYaw = model.translationYaw;
@@ -240,6 +264,8 @@ final class DisplayModel {
         // worked out on the animations as written: lighter ones only leave out frames, never add a pose
         this.varying = model.varying;
         this.lookAt = model.lookAt;
+        this.deltaParts = deltaParts(this.animations, this.varying, this.lookAt, model.elements.size());
+        this.deltas = deltas(nms, this.animations, this.varying, this.deltaParts);
         this.approaches = approaches(this.animations);
         this.movesLook = movesLook(this.animations, this.lookAt);
         // whether an animation keeps the parts looking stays as worked out on it as written: a lighter one may have left
@@ -328,6 +354,82 @@ final class DisplayModel {
             }
         }
         return loops;
+    }
+
+    /**
+     * For each entity, whether its frames are sent as {@link #deltas}: it moves in some pose, a loop is the only
+     * animation that moves it, and no turn towards a player moves it either (those packets set its translation and rotation
+     * whatever its frames last gave it).
+     */
+    private static boolean[] deltaParts(List<DisplayAnimation> animations, byte[] varying, LookAt lookAt, int parts) {
+        int[] owners = new int[parts];
+        boolean[] loop = new boolean[parts];
+        for (DisplayAnimation animation : animations) {
+            for (int part : animation.touched) {
+                owners[part]++;
+                loop[part] = animation.trigger == DisplayAnimation.Trigger.LOOP;
+            }
+        }
+        boolean[] out = new boolean[parts];
+        for (int part = 0; part < parts; part++) {
+            out[part] = owners[part] == 1 && loop[part] && varying[part] != 0 && (lookAt == null || !lookAt.turns(part));
+        }
+        return out;
+    }
+
+    /**
+     * What each frame of each loop sends each part it moves ({@link #deltas}), null when no part gets less than all.
+     */
+    private static byte[][][] deltas(NmsBridge nms, List<DisplayAnimation> animations, byte[] varying, boolean[] deltaParts) {
+        if (!me.general_breddok.blockdisplaycreator.file.config.value.BooleanConfigValue.ANIMATION_FRAME_DELTAS || !nms.canAnimate()) {
+            return null;
+        }
+        boolean any = false;
+        for (boolean part : deltaParts) {
+            any |= part;
+        }
+        if (!any) {
+            return null;
+        }
+        byte[][][] out = new byte[animations.size()][][];
+        for (int a = 0; a < out.length; a++) {
+            DisplayAnimation animation = animations.get(a);
+            if (animation.trigger != DisplayAnimation.Trigger.LOOP) {
+                continue;
+            }
+            DisplayAnimation.Frame[] frames = animation.frames;
+            // for each part, the frame and slot that last moved it: the pose before the first frame of a round
+            int[] lastFrame = new int[deltaParts.length];
+            int[] lastSlot = new int[deltaParts.length];
+            java.util.Arrays.fill(lastFrame, -1);
+            for (int f = 0; f < frames.length; f++) {
+                for (int i = 0; i < frames[f].parts().length; i++) {
+                    lastFrame[frames[f].parts()[i]] = f;
+                    lastSlot[frames[f].parts()[i]] = i;
+                }
+            }
+            byte[][] masks = new byte[frames.length][];
+            for (int f = 0; f < frames.length; f++) {
+                masks[f] = new byte[frames[f].parts().length];
+                for (int i = 0; i < masks[f].length; i++) {
+                    int part = frames[f].parts()[i];
+                    int whole = varying[part] | DURATION;
+                    int mask = whole;
+                    if (deltaParts[part]) {
+                        mask = nms.changedFields(frames[lastFrame[part]].moving()[lastSlot[part]], frames[f].moving()[i]) & whole;
+                        if ((mask & WHOLE_POSE) == 0) {
+                            // a client works out where it interpolates from when a field of the pose is written: one goes
+                            mask |= Integer.lowestOneBit(varying[part]);
+                        }
+                    }
+                    masks[f][i] = (byte) mask;
+                    lastFrame[part] = f;
+                    lastSlot[part] = i;
+                }
+            }
+            out[a] = masks;
+        }
+        return out;
     }
 
     private static boolean[] looped(List<DisplayAnimation> animations, int parts) {
@@ -585,7 +687,7 @@ final class DisplayModel {
         boolean[] composes = composesLook(read, look, elements);
         float lift = carried == null ? 0f : lift(read);
         return new DisplayModel(definition, List.copyOf(withCullingBox(nms, elements, read, look, composes, carried, lift)), read, viewDistance, viewAbove,
-                viewBelow, visibleIf, varying, look, composes, carried, carrierType, lift, spin(nms, spinSection, elements, problems));
+                viewBelow, visibleIf, varying, look, composes, carried, carrierType, lift, spin(nms, spinSection, elements, problems), nms);
     }
 
     /**

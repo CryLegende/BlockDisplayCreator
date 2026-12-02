@@ -2874,7 +2874,7 @@ public final class DisplayRenderer implements Listener {
                 }
             });
         }
-        return changed ? model.withAnimations(animations) : model;
+        return changed ? model.withAnimations(animations, this.nms) : model;
     }
 
     /**
@@ -3277,6 +3277,8 @@ public final class DisplayRenderer implements Listener {
      */
     private void attach(Viewer viewer, PlacedDisplay placed) {
         placed.viewers.add(viewer);
+        // his client holds the parts at rest: the next frame of each loop goes whole (the packets below say it too)
+        placed.unsureAll();
         if (placed.hitbox != null) {
             hitbox(viewer.player, placed, true);
         }
@@ -4181,8 +4183,11 @@ public final class DisplayRenderer implements Listener {
         boolean[] busy = animation.trigger == DisplayAnimation.Trigger.LOOP && this.playing.contains(placed) ? placed.busyParts(this.tick) : null;
         // the whole model too, when it moves it
         boolean rootHeld = busy != null && animation.rooted && placed.rootBusy(this.tick);
+        boolean loop = animation.trigger == DisplayAnimation.Trigger.LOOP;
         for (int frame : starting) {
-            Object packet = placed.viewers.isEmpty() ? null : placed.framePacket(this.nms, index, frame, false, busy);
+            // the frames of a loop go as what they change from the previous one (see DisplayModel#deltas)
+            Object packet = placed.viewers.isEmpty() ? null : loop ? placed.loopFramePacket(this.nms, index, frame, false, busy)
+                    : placed.framePacket(this.nms, index, frame, false, busy);
             if (packet != null) {
                 Object unturned = null;
                 for (Viewer viewer : placed.viewers) {
@@ -4198,7 +4203,7 @@ public final class DisplayRenderer implements Listener {
                         // the parts turned towards him stay so: he gets the frame of the others (an animation that moves
                         // them has made them turn back to it, see attend)
                         if (unturned == null) {
-                            unturned = placed.framePacket(this.nms, index, frame, true, busy);
+                            unturned = loop ? placed.loopFramePacket(this.nms, index, frame, true, busy) : placed.framePacket(this.nms, index, frame, true, busy);
                             if (unturned == null) {
                                 unturned = Boolean.FALSE;
                             }
@@ -4217,6 +4222,10 @@ public final class DisplayRenderer implements Listener {
                         continue;
                     }
                     this.nms.send(viewer.player, packet);
+                }
+                if (loop) {
+                    // every client the frame goes to now holds it
+                    placed.settle(index, frame);
                 }
             }
             DisplayAnimation.Frame played = animation.frames[frame];
