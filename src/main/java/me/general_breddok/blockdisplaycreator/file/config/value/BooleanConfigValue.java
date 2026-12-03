@@ -11,6 +11,7 @@ public final class BooleanConfigValue implements ConstantConfigValue<Boolean> {
     public static boolean ANIMATION_OPTIMISATION = true;
     public static boolean ANIMATION_EASING = true;
     public static boolean ANIMATION_FRAME_DELTAS = true;
+    public static boolean LOOP_DISTANCE_FREEZE = true;
     public static boolean ITEMS_FOLLOW_FILES = true;
 
 
@@ -23,6 +24,7 @@ public final class BooleanConfigValue implements ConstantConfigValue<Boolean> {
         ANIMATION_OPTIMISATION = configuration.get("animation-optimisation", true);
         ANIMATION_EASING = configuration.get("animation-easing", true);
         ANIMATION_FRAME_DELTAS = configuration.get("animation-frame-deltas", true);
+        LOOP_DISTANCE_FREEZE = configuration.get("loop-distance-freeze", true);
         ITEMS_FOLLOW_FILES = configuration.get("items-follow-files", true);
     }
 }

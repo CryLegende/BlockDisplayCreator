@@ -34,6 +34,15 @@ animation-easing: true
 #before (applies at the next /bdc reload).   By def true
 animation-frame-deltas: true
 
+#If set to true, a loop with a distance (distance: in its section) stops where it is for a player who goes further away than
+#that: its parts keep the pose its last frame gave them and he is sent nothing more of it. A player who gets the block from
+#further away sees the loop as it stands at that moment, still (one line of a text that changes, a windmill at its angle).
+#Coming back within the distance, the parts are put at once where the loop has them and follow its frames from there, as for
+#the others: they never glide from one pose to a far one, which pulls apart the parts of a model turning as a whole.
+#Set to false to send the parts back to rest when he goes away and make them glide from rest into the loop when he comes
+#back, as before (applies at the next /bdc reload).   By def true
+loop-distance-freeze: true
+
 #The most particles one entry of the particles of an animation shows at once, whatever its count: it keeps the games of the players
 #who see a block from drawing too many.   By def 64
 animation-particles-max: 64

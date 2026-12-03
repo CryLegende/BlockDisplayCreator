@@ -173,6 +173,10 @@ public final class DisplayRenderer implements Listener {
      */
     private final Map<UUID, List<PrivatePlay>> privatePlays = new HashMap<>();
     /**
+     * The players coming back within the distance of loops whose parts their clients held still: empty most ticks.
+     */
+    private final List<ComeBack> comingBack = new ArrayList<>(2);
+    /**
      * The blocks someone sees whose model has a {@code look-at} or an {@code approach} animation: the players who see
      * them are checked every tick. A block nobody sees any more leaves the list at the next tick.
      */
@@ -405,12 +409,44 @@ public final class DisplayRenderer implements Listener {
          * at rest.
          */
         org.bukkit.util.Transformation[] lookFrom;
+        /**
+         * The loops with a distance (bit i for the animation i) his client was getting the frames of when it started: it
+         * holds the others still, or at rest when the block was sent to him meanwhile (see {@link DisplayRenderer#end}).
+         */
+        long loopsIn;
 
         PrivatePlay(PlacedDisplay placed, int animation, int startedAt, boolean approach) {
             this.placed = placed;
             this.animation = animation;
             this.startedAt = startedAt;
             this.approach = approach;
+        }
+    }
+
+    /**
+     * A player coming back within the {@code distance} of loops of a block whose parts his client held still (see
+     * {@link DisplayRenderer#loopRange}): once the frames of the tick are out, the parts are put at once where the loops
+     * have them, as far along their frames as the other clients draw them; at the next tick, those whose frame is still
+     * on its way get the rest of it.
+     */
+    private static final class ComeBack {
+        final Viewer viewer;
+        final PlacedDisplay placed;
+        /**
+         * The entities the block was shown with: sent again with others (a reload), it was sent whole.
+         */
+        final int[] ids;
+        long loops;
+        /**
+         * For each part, whether the frame it was put along is still on its way; null until the parts are put back.
+         */
+        boolean[] following;
+
+        ComeBack(Viewer viewer, PlacedDisplay placed, long loops) {
+            this.viewer = viewer;
+            this.placed = placed;
+            this.ids = placed.entityIds;
+            this.loops = loops;
         }
     }
 
@@ -637,7 +673,7 @@ public final class DisplayRenderer implements Listener {
         boolean seen = viewer != null && viewer.player == player && viewer.shown.contains(placed);
         if (placed.carrierId >= 0) {
             // he gets none of the others' frames from now on: the whole model stays for him where they have it now
-            play.rootTarget = placed.rootTarget(this.tick, viewer == null || viewer.player != player ? 0L : skipLoops(viewer, placed));
+            play.rootTarget = placed.rootTarget(this.tick, viewer == null || viewer.player != player ? 0L : restLoops(viewer, placed));
         }
         LookAt lookAt = placed.model.lookAt;
         boolean replaced = false;
@@ -678,12 +714,18 @@ public final class DisplayRenderer implements Listener {
                 play.rootMoved = old.rootMoved;
                 play.rootTarget = old.rootTarget;
                 play.carrierGlide = old.carrierGlide;
+                // his client holds the loops as it did when the other one started
+                play.loopsIn = old.loopsIn;
             }
+        }
+        if (seen && !replaced) {
+            // the loops with a distance whose frames he gets until now: not those he is coming back within, not put back yet
+            play.loopsIn = placed.model.distanceLoops & ~skipLoops(viewer, placed) & ~comingBackTo(viewer, placed);
         }
         if (lookAt != null && seen && !replaced) {
             // where his client has the parts of the look-at: turned from where the frames that keep them looking have
             // them, or where all the frames he gets have them
-            long skip = skipLoops(viewer, placed);
+            long skip = restLoops(viewer, placed);
             play.lookFrom = viewer.lookedAtBy(placed) ? placed.model.turnsFromFrames
                     ? placed.publicPoses(lookAt.parts, this.tick, 0, skip | placed.model.unlookedLoops).targets() : null
                     : placed.publicPoses(lookAt.parts, this.tick, 0, skip).targets();
@@ -747,7 +789,7 @@ public final class DisplayRenderer implements Listener {
                             this.nms.send(viewer.player, rest);
                         }
                         Nearby near = viewer.near(placed);
-                        this.nms.send(viewer.player, placed.turnPacket(this.nms, near.yaw, near.pitch, 0, this.tick, skipLoops(viewer, placed)));
+                        this.nms.send(viewer.player, placed.turnPacket(this.nms, near.yaw, near.pitch, 0, this.tick, restLoops(viewer, placed)));
                         continue;
                     }
                     this.nms.send(viewer.player, packet);
@@ -761,7 +803,17 @@ public final class DisplayRenderer implements Listener {
                     boolean unturned = placed.model.lookAt != null && viewer.lookedAtBy(placed);
                     for (int i = 0; i < animations.size(); i++) {
                         DisplayAnimation loop = animations.get(i);
-                        if (loop.trigger != DisplayAnimation.Trigger.LOOP || loop.distance > 0 && !plays(viewer, placed, i)) {
+                        if (loop.trigger != DisplayAnimation.Trigger.LOOP) {
+                            continue;
+                        }
+                        if (loop.distance > 0 && !plays(viewer, placed, i)) {
+                            if (BooleanConfigValue.LOOP_DISTANCE_FREEZE && touches(loop, fromLoops)) {
+                                // too far for its frames: the whole loop where it stands now, still, its parts together
+                                Object still = placed.loopPosePacket(this.nms, 1L << i, this.tick, unturned, null, null);
+                                if (still != null) {
+                                    this.nms.send(viewer.player, still);
+                                }
+                            }
                             continue;
                         }
                         Object packet = placed.rejoinPacket(this.nms, i, this.tick % loop.duration, this.tick >= loop.duration, 0, unturned, fromLoops);
@@ -877,7 +929,7 @@ public final class DisplayRenderer implements Listener {
             if (glide) {
                 int[] parts = turned ? java.util.Arrays.stream(touched).filter(part -> !lookAt.turns(part)).toArray() : touched;
                 if (parts.length > 0) {
-                    this.nms.send(viewer.player, placed.publicPacket(this.nms, parts, this.tick, REJOIN_TICKS, skipLoops(viewer, placed)));
+                    this.nms.send(viewer.player, placed.publicPacket(this.nms, parts, this.tick, REJOIN_TICKS, restLoops(viewer, placed)));
                 }
             } else {
                 Object rest = placed.restPacket(this.nms, play.animation, 0, turned);
@@ -886,14 +938,21 @@ public final class DisplayRenderer implements Listener {
                 }
             }
             if (turned && (placed.model.movesLook[play.animation] || placed.model.lookingLoops != 0)) {
-                PlacedDisplay.PublicPoses after = placed.lookPoses(this.tick, REJOIN_TICKS, skipLoops(viewer, placed));
+                PlacedDisplay.PublicPoses after = placed.lookPoses(this.tick, REJOIN_TICKS, restLoops(viewer, placed));
                 if (glide || !placed.samePlace(privateLook(play, 0), after)) {
                     // nothing is sent when the animation left them where the others' frames have them (back at rest)
                     Nearby near = viewer.near(placed);
                     this.nms.send(viewer.player, placed.turnPacket(this.nms, near.yaw, near.pitch, REJOIN_TICKS, after));
                 }
             }
-            catchUp(viewer, placed, true);
+            // the loops with a distance he came within meanwhile: his client holds them still, or at rest, and they are put
+            // back at once rather than gliding there
+            long back = BooleanConfigValue.LOOP_DISTANCE_FREEZE && placed.loops()
+                    ? placed.model.distanceLoops & ~skipLoops(viewer, placed) & ~play.loopsIn : 0L;
+            catchUp(viewer, placed, true, back);
+            if (back != 0) {
+                comeBack(viewer, placed, back);
+            }
             if (play.rootMoved && placed.model.hasCarrier()) {
                 rejoinCarrier(viewer, placed, play);
             }
@@ -902,7 +961,8 @@ public final class DisplayRenderer implements Listener {
 
     /**
      * Puts the carrier of a block at once where the frames each player who sees it gets have it (those of the loops
-     * with a distance only within it); the players watching an animation played for them alone keep theirs.
+     * with a distance only within it, unless their clients hold them still: see {@link #restLoops}); the players watching
+     * an animation played for them alone keep theirs.
      */
     private void carrierToLoops(PlacedDisplay placed) {
         carrierToLoops(placed, 0);
@@ -917,7 +977,7 @@ public final class DisplayRenderer implements Listener {
             if (placed.privateFor.contains(viewer.player.getUniqueId())) {
                 continue;
             }
-            long skip = skipLoops(viewer, placed) & placed.model.distanceRooted;
+            long skip = restLoops(viewer, placed) & placed.model.distanceRooted;
             Object packet = skip == 0 && shared != null ? shared
                     : placed.carrierMove(this.nms, placed.rootTarget(this.tick, skip), ticks, placed.carrierGlide, placed.carrierGlide);
             if (skip == 0) {
@@ -932,7 +992,7 @@ public final class DisplayRenderer implements Listener {
      * played for, and gives his client the glide the others have.
      */
     private void rejoinCarrier(Viewer viewer, PlacedDisplay placed, PrivatePlay play) {
-        org.joml.Vector3f target = placed.rootTarget(this.tick, skipLoops(viewer, placed));
+        org.joml.Vector3f target = placed.rootTarget(this.tick, restLoops(viewer, placed));
         boolean there = java.util.Objects.equals(target, play.rootTarget) || target == null && play.rootTarget != null && play.rootTarget.lengthSquared() < 1.0E-12f;
         if (!there) {
             this.nms.send(viewer.player, placed.carrierMove(this.nms, target, REJOIN_TICKS, play.carrierGlide, placed.carrierGlide));
@@ -1727,12 +1787,30 @@ public final class DisplayRenderer implements Listener {
         }
         Object packet = this.nms.bundle(packets);
         boolean rested = (resized || placed.model.sinks) && this.nms.canAnimate();
+        // no frame corrects the parts of a loop too far for a player whose client holds it still: they get where it stands
+        boolean stills = rested && BooleanConfigValue.LOOP_DISTANCE_FREEZE && placed.model.distanceLoops != 0 && placed.loops();
+        boolean[] busy = stills && this.playing.contains(placed) ? placed.busyParts(this.tick) : null;
+        long stillLoops = 0;
+        Object still = null;
         for (Viewer viewer : placed.viewers) {
             this.nms.send(viewer.player, packet);
             if (ownCarrier) {
                 // a loop with a distance moving the whole model: where his loops have it
-                double[] at = placed.carrierAt(placed.rootTarget(this.tick, skipLoops(viewer, placed)));
+                double[] at = placed.carrierAt(placed.rootTarget(this.tick, restLoops(viewer, placed)));
                 this.nms.send(viewer.player, this.nms.teleportPacket(placed.carrierId, at[0], at[1], at[2], (float) at[3], (float) at[4]));
+            }
+            long far = stills && !placed.privateFor.contains(viewer.player.getUniqueId()) ? skipLoops(viewer, placed) : 0L;
+            if (far != 0) {
+                boolean unturned = viewer.lookedAtBy(placed);
+                // the same for every player not looked at who is too far for the same loops
+                Object pose = !unturned && far == stillLoops ? still : placed.loopPosePacket(this.nms, far, this.tick, unturned, busy, null);
+                if (!unturned) {
+                    stillLoops = far;
+                    still = pose;
+                }
+                if (pose != null) {
+                    this.nms.send(viewer.player, pose);
+                }
             }
             Nearby near = viewer.near(placed);
             if (near != null) {
@@ -2103,6 +2181,8 @@ public final class DisplayRenderer implements Listener {
             });
         }
         this.privatePlays.clear();
+        // the blocks are sent again whole
+        this.comingBack.clear();
 
         if (!isActive()) {
             // every block shown through packets is read again, and given real entities
@@ -2222,6 +2302,7 @@ public final class DisplayRenderer implements Listener {
         this.spinning.clear();
         this.playing.clear();
         this.privatePlays.clear();
+        this.comingBack.clear();
         this.attentive.clear();
         if (this.registryDirty) {
             this.registryDirty = false;
@@ -2380,6 +2461,10 @@ public final class DisplayRenderer implements Listener {
         attend();
         long animating = System.nanoTime();
         animate();
+        if (!this.comingBack.isEmpty()) {
+            // after the frames of this tick, which go to them already
+            comeBack();
+        }
         long animated = System.nanoTime();
         this.animateNanos += animated - animating;
         if (this.tick % MODEL_RETRY_PERIOD == 0 && !this.retryChunks.isEmpty()) {
@@ -3309,7 +3394,7 @@ public final class DisplayRenderer implements Listener {
             // the spinning parts turned as far as the spin has them
             int glide = placed.carrierGlide >= 0 ? placed.carrierGlide : placed.model.carrierGlide;
             this.nms.send(viewer.player, placed.spawnPacket(this.nms, own != null && own.rootMoved ? own.rootTarget
-                    : placed.rootTarget(this.tick, skipLoops(viewer, placed)), glide, spins ? placed.model.spin.angle(this.tick) : Float.NaN));
+                    : placed.rootTarget(this.tick, restLoops(viewer, placed)), glide, spins ? placed.model.spin.angle(this.tick) : Float.NaN));
             if (spins) {
                 this.spinning.add(placed);
             }
@@ -3328,6 +3413,8 @@ public final class DisplayRenderer implements Listener {
                 this.nms.send(viewer.player, placed.catchUpPacket(this.nms, own.animation, own.lastFrame));
             }
             own.lookFrom = null;
+            // the loops too: put where they stand once it ends, rather than gliding from rest
+            own.loopsIn = 0;
         } else {
             catchUp(viewer, placed);
         }
@@ -3357,7 +3444,7 @@ public final class DisplayRenderer implements Listener {
      * Sends a player who sees a block where the animations everyone sees have taken it.
      */
     private void catchUp(Viewer viewer, PlacedDisplay placed) {
-        catchUp(viewer, placed, false);
+        catchUp(viewer, placed, false, 0L);
     }
 
     /**
@@ -3365,19 +3452,23 @@ public final class DisplayRenderer implements Listener {
      *
      * @param rejoin whether the player was watching an animation played for them alone: the loops take the parts back
      *               gliding (see {@link PlacedDisplay#rejoinPacket}) rather than in one jump
+     * @param back   the loops with a distance (bit i for the animation i) he came within while it played: left out, they
+     *               are put back at once (see {@link #comeBack})
      */
-    private void catchUp(Viewer viewer, PlacedDisplay placed, boolean rejoin) {
+    private void catchUp(Viewer viewer, PlacedDisplay placed, boolean rejoin, long back) {
         List<DisplayAnimation> animations = placed.model.animations;
         // the parts turned towards him stay so
         boolean unturned = viewer.lookedAtBy(placed);
         // the parts an animation everyone sees moves while it plays have its pose, not that of the loops; once it has
         // ended, those a loop he gets moves have the loop's
         boolean[] busy = this.playing.contains(placed) ? placed.busyParts(this.tick) : null;
+        // a loop he is too far for holds its parts as well when his client is shown it still (loop-distance-freeze)
+        boolean freeze = BooleanConfigValue.LOOP_DISTANCE_FREEZE;
         boolean[] looped = null;
         if (placed.loops() && placed.model.loops) {
             for (int i = 0; i < animations.size(); i++) {
                 DisplayAnimation loop = animations.get(i);
-                if (loop.trigger == DisplayAnimation.Trigger.LOOP && (loop.distance <= 0 || plays(viewer, placed, i))) {
+                if (loop.trigger == DisplayAnimation.Trigger.LOOP && (loop.distance <= 0 || freeze || plays(viewer, placed, i))) {
                     if (looped == null) {
                         looped = new boolean[placed.entityIds.length];
                     }
@@ -3390,8 +3481,20 @@ public final class DisplayRenderer implements Listener {
         for (int i = 0; i < animations.size(); i++) {
             DisplayAnimation animation = animations.get(i);
             int last = placed.lastFrame[i];
-            if (animation.trigger == DisplayAnimation.Trigger.LOOP && (!placed.loops() || animation.distance > 0 && !plays(viewer, placed, i))) {
-                // an administrator stopped the loops of this block, or he is too far for this one: at rest
+            if (animation.trigger == DisplayAnimation.Trigger.LOOP && !placed.loops()) {
+                // an administrator stopped the loops of this block: at rest
+                continue;
+            }
+            if (animation.trigger == DisplayAnimation.Trigger.LOOP && animation.distance > 0 && !plays(viewer, placed, i)) {
+                // he is too far for this one: at rest, or the loop as it stands now, still (see loopRange)
+                Object still = freeze ? placed.loopPosePacket(this.nms, 1L << i, this.tick, unturned, busy, null) : null;
+                if (still != null) {
+                    this.nms.send(viewer.player, still);
+                }
+                continue;
+            }
+            if (animation.trigger == DisplayAnimation.Trigger.LOOP && i < 64 && (back & 1L << i) != 0) {
+                // he came within it while his client held it still: put back at once, see comeBack
                 continue;
             }
             if (animation.trigger == DisplayAnimation.Trigger.LOOP && rejoin) {
@@ -3628,7 +3731,7 @@ public final class DisplayRenderer implements Listener {
                         return;
                     }
                 }
-                centre = placed.lookCentre(this.tick, skipLoops(viewer, placed), this.centre);
+                centre = placed.lookCentre(this.tick, restLoops(viewer, placed), this.centre);
             }
             double dx = px - centre[0];
             double dy = py + eyes - centre[1];
@@ -3642,7 +3745,7 @@ public final class DisplayRenderer implements Listener {
                         near.looking = false;
                         PrivatePlay own = placed.privateFor.isEmpty() ? null : privatePlay(player.getUniqueId(), placed);
                         this.nms.send(player, own != null ? placed.posesPacket(this.nms, lookAt.parts, privateLook(own, lookAt.over))
-                                : placed.publicPacket(this.nms, lookAt.parts, this.tick, lookAt.over, skipLoops(viewer, placed)));
+                                : placed.publicPacket(this.nms, lookAt.parts, this.tick, lookAt.over, restLoops(viewer, placed)));
                     }
                 }
             } else {
@@ -3712,6 +3815,16 @@ public final class DisplayRenderer implements Listener {
     }
 
     /**
+     * The loops of a block (bit i for the animation i) whose parts are at rest for a player in the poses worked out for
+     * him (an animation ending, the parts of a look-at turned back, an operator's move): those with a {@code distance} he
+     * is not within, unless {@code loop-distance-freeze} keeps them still for him (see {@link #loopRange}). His client
+     * then holds them where the loop had them, and these poses take them where it has them now: none is at rest.
+     */
+    private static long restLoops(Viewer viewer, PlacedDisplay placed) {
+        return BooleanConfigValue.LOOP_DISTANCE_FREEZE ? 0L : skipLoops(viewer, placed);
+    }
+
+    /**
      * Whether a player is sent the frames of an animation of a block: a loop with a {@code distance} only within it.
      */
     private static boolean plays(Viewer viewer, PlacedDisplay placed, int animation) {
@@ -3719,13 +3832,42 @@ public final class DisplayRenderer implements Listener {
     }
 
     /**
-     * A player came within the {@code distance} of a loop of a block, or went further than it with some leeway: its
-     * parts glide, once, from rest to where the loop has them (then he gets its frames), or back to rest (then he gets
-     * none). The whole model glides with them when the loop moves it. A player watching an animation played for him
-     * alone gets this once it ends; on a block whose loops an administrator stopped, nothing moves.
+     * Whether some of the parts a loop moves are not left out.
+     */
+    private static boolean touches(DisplayAnimation loop, boolean[] skip) {
+        for (int part : loop.touched) {
+            if (!skip[part]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A player came within the {@code distance} of a loop of a block, or went further than it with some leeway.
+     * <p>
+     * With {@code loop-distance-freeze}, going further sends nothing: his client keeps the parts where the last frame
+     * took them, the whole model too when the loop moves it. Coming back, the parts are put at once where the loop has
+     * them, then follow its frames (see {@link #comeBack}): none glides from where it was held to a pose far from it.
+     * <p>
+     * Without, its parts glide, once, from rest to where the loop has them (then he gets its frames), or back to rest
+     * (then he gets none). The whole model glides with them when the loop moves it.
+     * <p>
+     * A player watching an animation played for him alone gets this once it ends; on a block whose loops an
+     * administrator stopped, nothing moves.
      */
     private void loopRange(Viewer viewer, PlacedDisplay placed, int index, boolean in, Nearby near) {
         if (!placed.loops() || !placed.privateFor.isEmpty() && placed.privateFor.contains(viewer.player.getUniqueId())) {
+            return;
+        }
+        if (BooleanConfigValue.LOOP_DISTANCE_FREEZE) {
+            if (in) {
+                comeBack(viewer, placed, 1L << index);
+                if (viewer.lookedAtBy(placed) && placed.model.composesLook[index]) {
+                    // turned to him again from where this loop now has them
+                    near.looking = false;
+                }
+            }
             return;
         }
         DisplayAnimation animation = placed.model.animations.get(index);
@@ -3753,6 +3895,115 @@ public final class DisplayRenderer implements Listener {
         if (unturned && placed.model.composesLook[index]) {
             // turned to him again from where this loop now has them
             near.looking = false;
+        }
+    }
+
+    /**
+     * A player comes back within the distance of loops of a block (bit i for the animation i) whose parts his client holds
+     * still, or at rest: they are put back where the loops have them once the frames of this tick are out.
+     */
+    private void comeBack(Viewer viewer, PlacedDisplay placed, long loops) {
+        // the frames he gets before go whole
+        placed.unsureLoops(loops);
+        for (ComeBack back : this.comingBack) {
+            if (back.viewer == viewer && back.placed == placed) {
+                // put back again, all of them, at this tick
+                back.loops |= loops;
+                back.following = null;
+                return;
+            }
+        }
+        this.comingBack.add(new ComeBack(viewer, placed, loops));
+    }
+
+    /**
+     * The loops of a block (bit i for the animation i) a player comes back within whose parts are not put back yet.
+     */
+    private long comingBackTo(Viewer viewer, PlacedDisplay placed) {
+        for (ComeBack back : this.comingBack) {
+            if (back.viewer == viewer && back.placed == placed && back.following == null) {
+                return back.loops;
+            }
+        }
+        return 0L;
+    }
+
+    /**
+     * Puts the parts of the loops players come back within where the loops have them, once the frames of this tick are
+     * out (they go to them already, and would otherwise take the parts gliding from where their clients held them): at
+     * once, each part as far along the frame that moves it as the other clients draw it. At the next tick, the parts whose
+     * frame is still on its way get the rest of it, and end with the others. A loop he went further than again meanwhile
+     * is put where it stands, still.
+     */
+    private void comeBack() {
+        for (Iterator<ComeBack> iterator = this.comingBack.iterator(); iterator.hasNext(); ) {
+            ComeBack back = iterator.next();
+            Viewer viewer = back.viewer;
+            PlacedDisplay placed = back.placed;
+            if (!viewer.player.isOnline() || !viewer.shown.contains(placed) || placed.entityIds != back.ids || !placed.loops()
+                    || !placed.privateFor.isEmpty() && placed.privateFor.contains(viewer.player.getUniqueId())) {
+                // gone, sent again whole, its loops stopped, or an animation is played for him alone: its end puts them back
+                iterator.remove();
+                continue;
+            }
+            boolean unturned = viewer.lookedAtBy(placed);
+            boolean[] busy = this.playing.contains(placed) ? placed.busyParts(this.tick) : null;
+            List<DisplayAnimation> animations = placed.model.animations;
+            if (back.following == null) {
+                back.following = new boolean[placed.entityIds.length];
+                long playing = 0;
+                long still = 0;
+                for (long loops = back.loops; loops != 0; loops &= loops - 1) {
+                    int i = Long.numberOfTrailingZeros(loops);
+                    if (plays(viewer, placed, i)) {
+                        playing |= 1L << i;
+                    } else {
+                        still |= 1L << i;
+                    }
+                }
+                Object packet = playing == 0 ? null : placed.loopPosePacket(this.nms, playing, this.tick, unturned, busy, back.following);
+                if (packet != null) {
+                    this.nms.send(viewer.player, packet);
+                }
+                packet = still == 0 ? null : placed.loopPosePacket(this.nms, still, this.tick, unturned, busy, null);
+                if (packet != null) {
+                    this.nms.send(viewer.player, packet);
+                }
+                if ((back.loops & placed.model.distanceRooted) != 0 && placed.carrierId >= 0 && !placed.rootBusy(this.tick)) {
+                    // the whole model at once where the loops have it
+                    this.nms.send(viewer.player, placed.carrierMove(this.nms, placed.rootTarget(this.tick, restLoops(viewer, placed)), 0,
+                            placed.carrierGlide, placed.carrierGlide));
+                }
+                boolean follows = false;
+                for (boolean part : back.following) {
+                    follows |= part;
+                }
+                if (!follows) {
+                    iterator.remove();
+                }
+                continue;
+            }
+            // the rest of the way of the frames still on their way; those of the frames starting now went with them
+            boolean[] skip = new boolean[placed.entityIds.length];
+            for (int part = 0; part < skip.length; part++) {
+                skip[part] = !back.following[part] || busy != null && busy[part];
+            }
+            for (long loops = back.loops; loops != 0; loops &= loops - 1) {
+                int i = Long.numberOfTrailingZeros(loops);
+                DisplayAnimation loop = animations.get(i);
+                int phase = this.tick % loop.duration;
+                int[] starting = plays(viewer, placed, i) ? loop.startingAt[phase] : null;
+                for (int frame = 0; starting != null && frame < starting.length; frame++) {
+                    for (int part : loop.frames[starting[frame]].parts()) {
+                        skip[part] = true;
+                    }
+                }
+                Object packet = placed.rejoinPacket(this.nms, i, phase, this.tick >= loop.duration, 0, unturned, skip);
+                if (packet != null) {
+                    this.nms.send(viewer.player, packet);
+                }
+            }
+            iterator.remove();
         }
     }
 
@@ -3807,7 +4058,7 @@ public final class DisplayRenderer implements Listener {
         // from where the frames that keep them looking have the parts (an animation played for him alone, the loops
         // with loop: true), else from their rest: facing him in the time of a turn, however slow a frame moving them
         PrivatePlay own = placed.privateFor.isEmpty() ? null : privatePlay(viewer.player.getUniqueId(), placed);
-        PlacedDisplay.PublicPoses from = own != null ? privateLook(own, lookAt.over) : placed.lookPoses(this.tick, lookAt.over, skipLoops(viewer, placed));
+        PlacedDisplay.PublicPoses from = own != null ? privateLook(own, lookAt.over) : placed.lookPoses(this.tick, lookAt.over, restLoops(viewer, placed));
         this.nms.send(viewer.player, placed.turnPacket(this.nms, yaw, pitch, lookAt.over, from, true));
         near.looking = true;
         near.yaw = yaw;
@@ -3833,7 +4084,7 @@ public final class DisplayRenderer implements Listener {
             return;
         }
         PrivatePlay own = placed.privateFor.isEmpty() ? null : privatePlay(viewer.player.getUniqueId(), placed);
-        PlacedDisplay.PublicPoses from = own != null ? privateLook(own, 0) : placed.lookPoses(this.tick, 0, skipLoops(viewer, placed));
+        PlacedDisplay.PublicPoses from = own != null ? privateLook(own, 0) : placed.lookPoses(this.tick, 0, restLoops(viewer, placed));
         Object packet = from == null ? null : placed.followPacket(this.nms, near.yaw, near.pitch, from, placed.model.lookAt.over);
         if (packet != null) {
             this.nms.send(viewer.player, packet);
@@ -4029,7 +4280,17 @@ public final class DisplayRenderer implements Listener {
             boolean unturned = looking || near != null && near.gazing;
             for (int i = 0; i < animations.size(); i++) {
                 DisplayAnimation loop = animations.get(i);
-                if (loop.trigger != DisplayAnimation.Trigger.LOOP || loop.distance > 0 && !plays(viewer, placed, i)) {
+                if (loop.trigger != DisplayAnimation.Trigger.LOOP) {
+                    continue;
+                }
+                if (loop.distance > 0 && !plays(viewer, placed, i)) {
+                    if (BooleanConfigValue.LOOP_DISTANCE_FREEZE && touches(loop, skip)) {
+                        // too far for its frames: the whole loop where it stands now, still, its parts together
+                        Object still = placed.loopPosePacket(this.nms, 1L << i, this.tick, unturned, busy, null);
+                        if (still != null) {
+                            this.nms.send(viewer.player, still);
+                        }
+                    }
                     continue;
                 }
                 Object packet = placed.rejoinPacket(this.nms, i, this.tick % loop.duration, this.tick >= loop.duration, REJOIN_TICKS, unturned, skip);
@@ -4039,7 +4300,7 @@ public final class DisplayRenderer implements Listener {
             }
             if (looking && look && placed.model.turnsFromFrames) {
                 // turned towards him, where the loops that keep them looking have them now
-                this.nms.send(viewer.player, placed.turnPacket(this.nms, near.yaw, near.pitch, REJOIN_TICKS, this.tick, skipLoops(viewer, placed)));
+                this.nms.send(viewer.player, placed.turnPacket(this.nms, near.yaw, near.pitch, REJOIN_TICKS, this.tick, restLoops(viewer, placed)));
             }
         }
     }
@@ -4138,7 +4399,7 @@ public final class DisplayRenderer implements Listener {
                 PrivatePlay play = privatePlay(only.player.getUniqueId(), placed);
                 // where the whole model is for him: where his animation took it, or where it was when it started
                 org.joml.Vector3f root = play != null && (play.rootMoved || play.rootTarget != null) ? play.rootTarget
-                        : placed.rootTarget(this.tick, skipLoops(only, placed));
+                        : placed.rootTarget(this.tick, restLoops(only, placed));
                 spark(only, placed, shown, root, most);
                 continue;
             }
@@ -4147,7 +4408,7 @@ public final class DisplayRenderer implements Listener {
                         || animation.distance > 0 && !plays(viewer, placed, index)) {
                     continue;
                 }
-                spark(viewer, placed, shown, placed.model.hasCarrier() ? placed.rootTarget(this.tick, skipLoops(viewer, placed)) : null, most);
+                spark(viewer, placed, shown, placed.model.hasCarrier() ? placed.rootTarget(this.tick, restLoops(viewer, placed)) : null, most);
             }
         }
     }

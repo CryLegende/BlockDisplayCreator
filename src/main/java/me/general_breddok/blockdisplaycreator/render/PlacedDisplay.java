@@ -661,6 +661,116 @@ final class PlacedDisplay {
     }
 
     /**
+     * Notes that some client may hold the parts of some loops (bit i for the animation i) otherwise than their previous
+     * frame left them: their next frames go whole.
+     */
+    void unsureLoops(long loops) {
+        for (; loops != 0; loops &= loops - 1) {
+            unsure(this.model.animations.get(Long.numberOfTrailingZeros(loops)).touched);
+        }
+    }
+
+    /**
+     * The packet that puts the parts of some loops (bit i for the animation i) at once where they have them at a tick, for
+     * a client that holds them still ({@code loop-distance-freeze}): each part takes the last frame that moved it, in this
+     * round or at the end of the one before, as {@link #rejoinPacket} does. With {@code following}, a part whose frame
+     * has more than a tick to go is put as far along it as a client that got every frame draws it, and the rest of its way
+     * is left to {@link #rejoinPacket} with a minimum of 0 at the next tick; one whose frame ends at the next tick is put at
+     * its pose a tick early, ready for a frame starting then. Without, each part is put at the pose its frame goes to, a
+     * still picture of the loop that no frame follows.
+     *
+     * @param skip      the parts left out, null for none
+     * @param following null for the still picture; else receives the parts whose frame has more than a tick to go
+     * @return null when nothing is left to send
+     */
+    Object loopPosePacket(NmsBridge nms, long loops, int tick, boolean unturned, boolean @org.jetbrains.annotations.Nullable [] skip,
+                          boolean @org.jetbrains.annotations.Nullable [] following) {
+        List<Object> parts = new ArrayList<>();
+        for (; loops != 0; loops &= loops - 1) {
+            loopPoses(nms, Long.numberOfTrailingZeros(loops), tick, unturned, skip, following, parts);
+        }
+        return parts.isEmpty() ? null : nms.bundle(parts);
+    }
+
+    private void loopPoses(NmsBridge nms, int animation, int tick, boolean unturned, boolean @org.jetbrains.annotations.Nullable [] skip,
+                           boolean @org.jetbrains.annotations.Nullable [] following, List<Object> out) {
+        DisplayAnimation loop = this.model.animations.get(animation);
+        DisplayAnimation.Frame[] frames = loop.frames;
+        int phase = tick % loop.duration;
+        boolean turned = tick >= loop.duration;
+        unsure(loop.touched);
+        boolean[] posed = skip == null ? new boolean[this.entityIds.length] : skip.clone();
+        if (unturned && this.model.lookAt != null) {
+            for (int part : this.model.lookAt.parts) {
+                posed[part] = true;
+            }
+        }
+        int last = -1;
+        while (last + 1 < frames.length && frames[last + 1].at() <= phase) {
+            last++;
+        }
+        // the frames of this round, latest first, then those of the end of the round before
+        for (int k = 0; k < frames.length; k++) {
+            int frame = last - k;
+            int start;
+            if (frame >= 0) {
+                start = frames[frame].at();
+            } else if (turned) {
+                frame += frames.length;
+                start = frames[frame].at() - loop.duration;
+            } else {
+                break;
+            }
+            DisplayAnimation.Frame played = frames[frame];
+            int left = start + played.over() - phase;
+            for (int i = played.parts().length - 1; i >= 0; i--) {
+                int part = played.parts()[i];
+                if (posed[part]) {
+                    continue;
+                }
+                posed[part] = true;
+                List<?> values = played.jumping()[i];
+                org.bukkit.util.Transformation target = played.targets()[i];
+                if (following != null && left > 1 && target != null) {
+                    org.bukkit.util.Transformation from = poseBefore(frames, last, k, turned, part, target);
+                    if (from != null) {
+                        // where the frame has it by now: the client glides on from there at the next tick
+                        org.bukkit.util.Transformation now = DisplayModel.between(from, target, 1f - left / (float) played.over());
+                        values = nms.poseValues(now.getTranslation(), now.getLeftRotation(), now.getScale(), now.getRightRotation(), 0);
+                        following[part] = true;
+                    }
+                }
+                out.add(nms.dataPacket(this.entityIds[part], sent(nms, part, values)));
+            }
+        }
+    }
+
+    /**
+     * Where a part went from towards the frame of a loop counted {@code k} back from the last one started (see
+     * {@link #loopPoses}): the pose of the frame before that moved it, in this round or at the end of the one before; the
+     * pose it goes to when no other frame moves it in a loop that has turned before; its rest in the first round. Null for
+     * a pose the server could not split.
+     */
+    @org.jetbrains.annotations.Nullable
+    private org.bukkit.util.Transformation poseBefore(DisplayAnimation.Frame[] frames, int last, int k, boolean turned, int part,
+                                                     org.bukkit.util.Transformation target) {
+        for (int b = k + 1; b < frames.length; b++) {
+            int frame = last - b;
+            if (frame < 0) {
+                if (!turned) {
+                    break;
+                }
+                frame += frames.length;
+            }
+            int j = java.util.Arrays.binarySearch(frames[frame].parts(), part);
+            if (j >= 0) {
+                return frames[frame].targets()[j];
+            }
+        }
+        return turned ? target : this.model.elements.get(part).transformation();
+    }
+
+    /**
      * Whether an entity of the block is shown with its culling box: the block stands on its block, as placed.
      */
     boolean upright(DisplayModel.Element element) {
