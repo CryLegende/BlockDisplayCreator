@@ -139,6 +139,12 @@ final class PlacementPreview implements Listener {
      */
     private final Map<UUID, Hand> hands = new HashMap<>();
     /**
+     * False only when no hand holds a custom block: set whenever one is read in a hand, worked out afresh from
+     * {@link #hands} every {@link #IDLE_PERIOD} ticks. While false, the players not due for a look this tick are passed
+     * by without looking their hand up. Main thread only.
+     */
+    private boolean anyHolder = true;
+    /**
      * The players whose client dropped every entity (respawn, other world) or who left: told by events, which a
      * server ticking worlds in parallel fires on their threads.
      */
@@ -359,9 +365,24 @@ final class PlacementPreview implements Listener {
                 hand.aimedAt = Integer.MIN_VALUE / 2;
             }
         }
+        if (this.tick % IDLE_PERIOD == 0) {
+            boolean any = false;
+            for (Hand held : this.hands.values()) {
+                if (held.name != null) {
+                    any = true;
+                    break;
+                }
+            }
+            this.anyHolder = any;
+        }
         for (Player player : Bukkit.getOnlinePlayers()) {
+            boolean due = Math.floorMod(this.tick + player.getEntityId(), IDLE_PERIOD) == 0;
+            if (!due && !this.anyHolder && this.handChanged.isEmpty()) {
+                // nobody holds a custom block and nothing changed in his hand: nothing to look up
+                continue;
+            }
             Hand hand = this.hands.get(player.getUniqueId());
-            if ((hand == null || hand.name == null) && Math.floorMod(this.tick + player.getEntityId(), IDLE_PERIOD) != 0
+            if ((hand == null || hand.name == null) && !due
                     && (this.handChanged.isEmpty() || !this.handChanged.remove(player.getUniqueId()))) {
                 continue;
             }
@@ -474,6 +495,7 @@ final class PlacementPreview implements Listener {
             hand.definition = null;
             return;
         }
+        this.anyHolder = true;
         if (!name.equals(hand.name) || hand.definition == null) {
             hand.name = name;
             CustomBlockService service = this.plugin.getCustomBlockService();
