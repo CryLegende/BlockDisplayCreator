@@ -672,28 +672,36 @@ final class PlacedDisplay {
 
     /**
      * The packet that puts the parts of some loops (bit i for the animation i) at once where they have them at a tick, for
-     * a client that holds them still ({@code loop-distance-freeze}): each part takes the last frame that moved it, in this
-     * round or at the end of the one before, as {@link #rejoinPacket} does. With {@code following}, a part whose frame
-     * has more than a tick to go is put as far along it as a client that got every frame draws it, and the rest of its way
-     * is left to {@link #rejoinPacket} with a minimum of 0 at the next tick; one whose frame ends at the next tick is put at
-     * its pose a tick early, ready for a frame starting then. Without, each part is put at the pose its frame goes to, a
-     * still picture of the loop that no frame follows.
+     * a client that holds them still ({@code loop-distance-freeze}), as a still picture that no frame follows: each part
+     * at the pose of the last frame that moved it, in this round or at the end of the one before, as {@link #rejoinPacket}
+     * finds it.
      *
-     * @param skip      the parts left out, null for none
-     * @param following null for the still picture; else receives the parts whose frame has more than a tick to go
+     * @param skip the parts left out, null for none
      * @return null when nothing is left to send
      */
+    Object loopPosePacket(NmsBridge nms, long loops, int tick, boolean unturned, boolean @org.jetbrains.annotations.Nullable [] skip) {
+        return loopPosePacket(nms, loops, tick, unturned, skip, null, 0);
+    }
+
+    /**
+     * The same for a client that gets the frames from then on: a part whose frame has more than {@code beyond} ticks to go
+     * at that tick, or starts at it, is put as far along it as a client that got every frame draws it, and the rest of its
+     * way is left to {@link #rejoinPacket} with a minimum of 0 at that tick (to the frame itself, for one starting then);
+     * one whose frame ends sooner is put at its pose early, where the frame after it starts from.
+     *
+     * @param following receives the parts put along their frame, null for the still picture
+     */
     Object loopPosePacket(NmsBridge nms, long loops, int tick, boolean unturned, boolean @org.jetbrains.annotations.Nullable [] skip,
-                          boolean @org.jetbrains.annotations.Nullable [] following) {
+                          boolean @org.jetbrains.annotations.Nullable [] following, int beyond) {
         List<Object> parts = new ArrayList<>();
         for (; loops != 0; loops &= loops - 1) {
-            loopPoses(nms, Long.numberOfTrailingZeros(loops), tick, unturned, skip, following, parts);
+            loopPoses(nms, Long.numberOfTrailingZeros(loops), tick, unturned, skip, following, beyond, parts);
         }
         return parts.isEmpty() ? null : nms.bundle(parts);
     }
 
     private void loopPoses(NmsBridge nms, int animation, int tick, boolean unturned, boolean @org.jetbrains.annotations.Nullable [] skip,
-                           boolean @org.jetbrains.annotations.Nullable [] following, List<Object> out) {
+                           boolean @org.jetbrains.annotations.Nullable [] following, int beyond, List<Object> out) {
         DisplayAnimation loop = this.model.animations.get(animation);
         DisplayAnimation.Frame[] frames = loop.frames;
         int phase = tick % loop.duration;
@@ -731,10 +739,10 @@ final class PlacedDisplay {
                 posed[part] = true;
                 List<?> values = played.jumping()[i];
                 org.bukkit.util.Transformation target = played.targets()[i];
-                if (following != null && left > 1 && target != null) {
+                if (following != null && (left > beyond || left == played.over() && left > 0) && target != null) {
                     org.bukkit.util.Transformation from = poseBefore(frames, last, k, turned, part, target);
                     if (from != null) {
-                        // where the frame has it by now: the client glides on from there at the next tick
+                        // where the frame has it by then: the client glides on from there once sent the rest of it
                         org.bukkit.util.Transformation now = DisplayModel.between(from, target, 1f - left / (float) played.over());
                         values = nms.poseValues(now.getTranslation(), now.getLeftRotation(), now.getScale(), now.getRightRotation(), 0);
                         following[part] = true;
