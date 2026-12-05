@@ -1151,6 +1151,31 @@ final class DisplayModel {
     }
 
     /**
+     * Below this size, in blocks, a part shows nothing: a model hides a part by scaling it down to almost nothing (an
+     * object and its double with the enchantment glint, a text kept out of sight at rest).
+     */
+    static final double SHOWS_NOTHING = 0.004;
+
+    /**
+     * Whether an element draws something in a pose, rather than being scaled down out of sight (see
+     * {@link #SHOWS_NOTHING}).
+     *
+     * @param pose its pose, null for its rest
+     */
+    boolean shows(int part, @org.jetbrains.annotations.Nullable Transformation pose) {
+        Element element = this.elements.get(part);
+        Transformation at = pose == null ? element.transformation() : pose;
+        float[] shape = element.shape();
+        if (shape == null || shape.length < 6) {
+            shape = element.block() ? new float[]{0, 0, 0, 1, 1, 1} : new float[]{-0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f};
+        }
+        org.joml.Vector3f scale = at.getScale();
+        double size = Math.max(Math.abs(scale.x) * (shape[3] - shape[0]),
+                Math.max(Math.abs(scale.y) * (shape[4] - shape[1]), Math.abs(scale.z) * (shape[5] - shape[2])));
+        return size >= SHOWS_NOTHING;
+    }
+
+    /**
      * A pose on the way from one to another, as a client draws it: translation and scale in a straight line, the
      * rotations along the shortest arc.
      */

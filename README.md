@@ -38,6 +38,8 @@ Branch `skyhand` of this fork. On top of the plugin above, custom blocks can be 
 
 The frames of a loop only send each part what changed since the previous frame that moved it (`animation-frame-deltas` in `config.yml`, `true` by default, read again at `/bdc reload`): a field of the pose or the interpolation duration that is the same as in that frame is left out, and the client keeps it. The start of the interpolation always goes, and so does at least one field of the pose, as a client works out where it interpolates from when one is written. A part that another animation also moves, or that a `look-at` turns towards a player, is sent whole as before, and so is every part a client may not hold the previous frame for (a player who just came in range, an animation played for him alone, a block that was moved or resized): its next frame goes whole to everyone, then the deltas go on. `false` sends every frame whole.
 
+When an animation that also moves parts of a loop ends (a click, one played for a player alone) or is stopped, those parts glide back to where the loop has them. A part the loop shows while the animation left it hidden (scaled down to nothing, below 0.004 block), or hides while it was shown, changes at once instead, where the loop has it, and waits there for the next frame of the loop that moves it: gliding would grow it or shrink it in front of the player, and an object swapped with its double with the enchantment glint would be seen twice. A part the loop itself grows out of nothing or shrinks away at that moment keeps gliding.
+
 ## Placing from the console
 
 ```

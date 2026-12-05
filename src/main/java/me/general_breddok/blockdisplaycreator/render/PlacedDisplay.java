@@ -616,6 +616,17 @@ final class PlacedDisplay {
      */
     Object rejoinPacket(NmsBridge nms, int animation, int phase, boolean turned, int minimum, boolean unturned,
                         boolean @org.jetbrains.annotations.Nullable [] skip) {
+        return rejoinPacket(nms, animation, phase, turned, minimum, unturned, skip, null);
+    }
+
+    /**
+     * @param held for each part, the pose the clients hold it in now (null for one not known), null for none known: a
+     *             part shown there and hidden where the loop has it now, or the other way round, is put there at once
+     *             (gliding would shrink it or grow it, an object and its double with the glint seen together), and stays
+     *             there until the next frame of the loop that moves it
+     */
+    Object rejoinPacket(NmsBridge nms, int animation, int phase, boolean turned, int minimum, boolean unturned,
+                        boolean @org.jetbrains.annotations.Nullable [] skip, org.bukkit.util.Transformation @org.jetbrains.annotations.Nullable [] held) {
         DisplayAnimation loop = this.model.animations.get(animation);
         DisplayAnimation.Frame[] frames = loop.frames;
         // a part none of the frames reached stays where it was
@@ -644,7 +655,8 @@ final class PlacedDisplay {
                 break;
             }
             DisplayAnimation.Frame played = frames[frame];
-            int ticks = Math.max(minimum, start + played.over() - phase);
+            int left = start + played.over() - phase;
+            int ticks = Math.max(minimum, left);
             for (int i = played.parts().length - 1; i >= 0; i--) {
                 int part = played.parts()[i];
                 if (posed[part]) {
@@ -654,10 +666,60 @@ final class PlacedDisplay {
                 org.bukkit.util.Transformation target = played.targets()[i];
                 List<?> values = target == null ? played.jumping()[i]
                         : nms.poseValues(target.getTranslation(), target.getLeftRotation(), target.getScale(), target.getRightRotation(), ticks);
+                if (target != null && held != null && held[part] != null) {
+                    // where the loop has it now: as far along its frame as the other clients draw it
+                    org.bukkit.util.Transformation now = target;
+                    boolean growing = false;
+                    if (left > 0 && played.over() > 0) {
+                        org.bukkit.util.Transformation from = poseBefore(frames, last, k, turned, part, target);
+                        if (from != null) {
+                            now = DisplayModel.between(from, target, 1f - left / (float) played.over());
+                            // a frame that grows it out of nothing, or shrinks it away, goes on doing so
+                            growing = this.model.shows(part, from) != this.model.shows(part, target);
+                        }
+                    }
+                    if (!growing && this.model.shows(part, held[part]) != this.model.shows(part, now)) {
+                        values = nms.poseValues(now.getTranslation(), now.getLeftRotation(), now.getScale(), now.getRightRotation(), 0);
+                    }
+                }
                 parts.add(nms.dataPacket(this.entityIds[part], sent(nms, part, values)));
             }
         }
         return parts.isEmpty() ? null : nms.bundle(parts);
+    }
+
+    /**
+     * Where an animation that played to its end left the parts it moves: for each, the pose of the last frame that moved
+     * it (the latest to start; of those starting together, the last in the file). Null for a part it does not move, or
+     * whose pose the server could not split.
+     */
+    org.bukkit.util.Transformation[] endPoses(int animation) {
+        DisplayAnimation.Frame[] frames = this.model.animations.get(animation).frames;
+        org.bukkit.util.Transformation[] out = new org.bukkit.util.Transformation[this.entityIds.length];
+        int[] at = new int[this.entityIds.length];
+        java.util.Arrays.fill(at, Integer.MIN_VALUE);
+        for (DisplayAnimation.Frame frame : frames) {
+            for (int i = 0; i < frame.parts().length; i++) {
+                int part = frame.parts()[i];
+                if (frame.at() >= at[part]) {
+                    at[part] = frame.at();
+                    out[part] = frame.targets()[i];
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The rest of some parts, as poses the clients hold them in (see {@link #rejoinPacket}): those of {@code parts}, null
+     * for the others.
+     */
+    org.bukkit.util.Transformation[] restPoses(int[] parts) {
+        org.bukkit.util.Transformation[] out = new org.bukkit.util.Transformation[this.entityIds.length];
+        for (int part : parts) {
+            out[part] = this.model.elements.get(part).transformation();
+        }
+        return out;
     }
 
     /**

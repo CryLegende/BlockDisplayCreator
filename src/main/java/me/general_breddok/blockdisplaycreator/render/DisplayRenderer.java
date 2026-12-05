@@ -811,6 +811,16 @@ public final class DisplayRenderer implements Listener {
                 }
             }
             if (fromLoops != null && placed.loops()) {
+                // they were just put at rest: one the loop shows now and hides at rest, or the other way round, changes
+                // at once
+                int[] atRest = new int[fromLoops.length];
+                int count = 0;
+                for (int part = 0; part < fromLoops.length; part++) {
+                    if (!fromLoops[part]) {
+                        atRest[count++] = part;
+                    }
+                }
+                org.bukkit.util.Transformation[] held = placed.restPoses(java.util.Arrays.copyOf(atRest, count));
                 for (Viewer viewer : placed.viewers) {
                     if (placed.privateFor.contains(viewer.player.getUniqueId())) {
                         continue;
@@ -831,7 +841,7 @@ public final class DisplayRenderer implements Listener {
                             }
                             continue;
                         }
-                        Object packet = placed.rejoinPacket(this.nms, i, this.tick % loop.duration, this.tick >= loop.duration, 0, unturned, fromLoops);
+                        Object packet = placed.rejoinPacket(this.nms, i, this.tick % loop.duration, this.tick >= loop.duration, 0, unturned, fromLoops, held);
                         if (packet != null) {
                             this.nms.send(viewer.player, packet);
                         }
@@ -964,7 +974,9 @@ public final class DisplayRenderer implements Listener {
             // back at once rather than gliding there
             long back = BooleanConfigValue.LOOP_DISTANCE_FREEZE && placed.loops()
                     ? placed.model.distanceLoops & ~skipLoops(viewer, placed) & ~play.loopsIn : 0L;
-            catchUp(viewer, placed, true, back);
+            // the parts it moved were just put at rest: one a loop shows now and hides at rest, or the other way round,
+            // changes at once
+            catchUp(viewer, placed, true, back, glide ? null : placed.restPoses(touched));
             if (back != 0) {
                 comeBack(viewer, placed, back);
             }
@@ -3463,7 +3475,7 @@ public final class DisplayRenderer implements Listener {
      * Sends a player who sees a block where the animations everyone sees have taken it.
      */
     private void catchUp(Viewer viewer, PlacedDisplay placed) {
-        catchUp(viewer, placed, false, 0L);
+        catchUp(viewer, placed, false, 0L, null);
     }
 
     /**
@@ -3473,8 +3485,10 @@ public final class DisplayRenderer implements Listener {
      *               gliding (see {@link PlacedDisplay#rejoinPacket}) rather than in one jump
      * @param back   the loops with a distance (bit i for the animation i) he came within while it played: left out, they
      *               are put back at once (see {@link #comeBack})
+     * @param held   with {@code rejoin}, the poses his client holds parts in (see {@link PlacedDisplay#rejoinPacket}), null
+     *               for none known
      */
-    private void catchUp(Viewer viewer, PlacedDisplay placed, boolean rejoin, long back) {
+    private void catchUp(Viewer viewer, PlacedDisplay placed, boolean rejoin, long back, org.bukkit.util.Transformation @Nullable [] held) {
         List<DisplayAnimation> animations = placed.model.animations;
         // the parts turned towards him stay so
         boolean unturned = viewer.lookedAtBy(placed);
@@ -3517,7 +3531,7 @@ public final class DisplayRenderer implements Listener {
                 continue;
             }
             if (animation.trigger == DisplayAnimation.Trigger.LOOP && rejoin) {
-                Object packet = placed.rejoinPacket(this.nms, i, this.tick % animation.duration, this.tick >= animation.duration, REJOIN_TICKS, unturned, busy);
+                Object packet = placed.rejoinPacket(this.nms, i, this.tick % animation.duration, this.tick >= animation.duration, REJOIN_TICKS, unturned, busy, held);
                 if (packet != null) {
                     this.nms.send(viewer.player, packet);
                 }
@@ -3895,9 +3909,10 @@ public final class DisplayRenderer implements Listener {
         boolean unturned = viewer.lookedAtBy(placed);
         Object packet;
         if (in) {
-            // the parts an animation everyone sees plays stay with it
+            // the parts an animation everyone sees plays stay with it; the others come from rest, where one the loop shows
+            // now may be hidden, or the other way round: those change at once
             packet = placed.rejoinPacket(this.nms, index, this.tick % animation.duration, this.tick >= animation.duration, REJOIN_TICKS, unturned,
-                    this.playing.contains(placed) ? placed.busyParts(this.tick) : null);
+                    this.playing.contains(placed) ? placed.busyParts(this.tick) : null, placed.restPoses(animation.touched));
         } else {
             int[] parts = animation.touched;
             if (unturned) {
@@ -4333,6 +4348,8 @@ public final class DisplayRenderer implements Listener {
         for (int p = 0; lookAt != null && p < lookAt.parts.length; p++) {
             look |= !skip[lookAt.parts[p]];
         }
+        // where it left them: one it shows that the loop hides now, or the other way round, changes at once
+        org.bukkit.util.Transformation[] held = placed.endPoses(index);
         List<DisplayAnimation> animations = placed.model.animations;
         for (Viewer viewer : placed.viewers) {
             if (!placed.privateFor.isEmpty() && placed.privateFor.contains(viewer.player.getUniqueId())) {
@@ -4358,7 +4375,7 @@ public final class DisplayRenderer implements Listener {
                     }
                     continue;
                 }
-                Object packet = placed.rejoinPacket(this.nms, i, this.tick % loop.duration, this.tick >= loop.duration, REJOIN_TICKS, unturned, skip);
+                Object packet = placed.rejoinPacket(this.nms, i, this.tick % loop.duration, this.tick >= loop.duration, REJOIN_TICKS, unturned, skip, held);
                 if (packet != null) {
                     this.nms.send(viewer.player, packet);
                 }

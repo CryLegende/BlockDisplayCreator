@@ -57,7 +57,7 @@ final class AnimationOptimizer {
     /**
      * Below this size, in blocks, a part shows nothing: only where it stands counts.
      */
-    private static final double INVISIBLE = 0.004;
+    private static final double INVISIBLE = DisplayModel.SHOWS_NOTHING;
 
     /**
      * A frame kept: the index of the original frame (in the order of the animation), when it starts, how long it
