@@ -667,7 +667,17 @@ public class BDCCustomBlockService implements CustomBlockService {
      * @return true if the hitbox entities were replaced
      */
     public boolean refreshHitbox(@NotNull Location location) {
-        return refreshHitbox(location, false);
+        return refreshHitbox(new CustomBlockData(location.getBlock(), BlockDisplayCreator.getInstance()), location, false);
+    }
+
+    /**
+     * Same, written through the data of the block the caller already holds. A {@link CustomBlockData} keeps a copy
+     * of the block's data and writes all of it back on every change: had the new entities been written through
+     * another one, the caller's next change would put the old ones back, and the block would summon its hitbox again
+     * at every read while the entities it lost track of stay in the world.
+     */
+    public boolean refreshHitbox(@NotNull CustomBlockData data, @NotNull Location location) {
+        return refreshHitbox(data, location, false);
     }
 
     /**
@@ -678,11 +688,17 @@ public class BDCCustomBlockService implements CustomBlockService {
      * @return true if the hitbox entities were replaced
      */
     public boolean rebuildHitbox(@NotNull Location location) {
-        return refreshHitbox(location, true);
+        return refreshHitbox(new CustomBlockData(location.getBlock(), BlockDisplayCreator.getInstance()), location, true);
     }
 
-    private boolean refreshHitbox(@NotNull Location location, boolean always) {
-        CustomBlockData customBlockData = new CustomBlockData(location.getBlock(), BlockDisplayCreator.getInstance());
+    /**
+     * Same, written through the data of the block the caller already holds (see {@link #refreshHitbox(CustomBlockData, Location)}).
+     */
+    public boolean rebuildHitbox(@NotNull CustomBlockData data, @NotNull Location location) {
+        return refreshHitbox(data, location, true);
+    }
+
+    private boolean refreshHitbox(@NotNull CustomBlockData customBlockData, @NotNull Location location, boolean always) {
         if (!customBlockData.has(CustomBlockKey.NAME) || !customBlockData.has(CustomBlockKey.BLOCK_ROTATION)) {
             return false;
         }

@@ -2120,7 +2120,7 @@ public final class DisplayRenderer implements Listener {
      * @return whether they were summoned again at once
      */
     synchronized boolean rebuildHitbox(PlacedDisplay placed, CustomBlockData data) {
-        if (!(this.plugin.getCustomBlockService() instanceof BDCCustomBlockService service) || !service.rebuildHitbox(placed.base())) {
+        if (!(this.plugin.getCustomBlockService() instanceof BDCCustomBlockService service) || !service.rebuildHitbox(data, placed.base())) {
             // the stored description no longer matches: the next read of the block summons them again
             data.remove(CustomBlockKey.HITBOX);
             return false;
@@ -2640,7 +2640,7 @@ public final class DisplayRenderer implements Listener {
     private void refreshHitbox(PlacedDisplay placed, DisplayModel model, CustomBlockData data) {
         if (this.plugin.getCustomBlockService() instanceof BDCCustomBlockService service
                 && (!model.hitboxSignature.equals(data.get(CustomBlockKey.HITBOX, PersistentDataType.STRING)) || service.hasLostCollision(placed.base()))
-                && service.refreshHitbox(placed.base())) {
+                && service.refreshHitbox(data, placed.base())) {
             // the new entities stand around the placement: they go where the block was moved
             placed.resetHitboxShift();
             if (placed.isShifted()) {

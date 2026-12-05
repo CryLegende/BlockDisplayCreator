@@ -60,6 +60,7 @@ public class DisplayRepairListener implements Listener {
         for (World world : Bukkit.getWorlds()) {
             repairAll(world.getEntitiesByClass(Display.class));
             sweepStray(world.getEntitiesByClass(Display.class));
+            sweepStrayClickBoxes(world.getEntitiesByClass(org.bukkit.entity.Interaction.class));
         }
     }
 
@@ -68,6 +69,72 @@ public class DisplayRepairListener implements Listener {
         repairAll(event.getEntities());
         sweepStray(event.getEntities());
         sweepEmptyCarriers(event.getEntities());
+        sweepStrayClickBoxes(event.getEntities());
+    }
+
+    private final AtomicInteger clickBoxes = new AtomicInteger();
+
+    /**
+     * Removes the click boxes of custom blocks that no block lists any more: its block is gone (broken without them,
+     * moved elsewhere), or it lists other click boxes. A click on one finds its block by the position the box
+     * carries, so such a box either does nothing or plays the block's click for a player who should not reach it
+     * (a box left out of the list is never hidden by a {@code display.visible-if}). Up to 1.5.4.4-p60 a block whose
+     * hitbox was summoned again when it was read kept listing its old boxes, and gained one more box at every read.
+     * A block that lists no click box at all (placed by an old version) keeps its boxes.
+     */
+    private void sweepStrayClickBoxes(Iterable<? extends Entity> entities) {
+        List<Entity> stray = null;
+        for (Entity entity : entities) {
+            if (!(entity instanceof org.bukkit.entity.Interaction) || !entity.isValid() || !entity.getPassengers().isEmpty()
+                    || !entity.getPersistentDataContainer().has(CustomBlockKey.INTERACTION_IDENTIFIER, PersistentDataType.STRING)) {
+                continue;
+            }
+            Location at = CustomBlockKey.holder(entity).getLocation();
+            if (at == null || at.getWorld() == null || !at.getWorld().isChunkLoaded(at.getBlockX() >> 4, at.getBlockZ() >> 4)) {
+                continue;
+            }
+            CustomBlockData data = new CustomBlockData(at.getBlock(), this.plugin);
+            boolean listed;
+            if (!data.has(CustomBlockKey.NAME)) {
+                listed = false;
+            } else {
+                java.util.UUID[] boxes = data.get(CustomBlockKey.INTERACTION_UUID, me.general_breddok.blockdisplaycreator.data.manager.PersistentDataTypes.UUID_ARRAY);
+                listed = boxes == null || java.util.Arrays.asList(boxes).contains(entity.getUniqueId());
+            }
+            if (!listed) {
+                if (stray == null) {
+                    stray = new java.util.ArrayList<>();
+                }
+                stray.add(entity);
+            }
+        }
+        if (stray == null) {
+            return;
+        }
+        List<Entity> found = stray;
+        // entities are still being added to the world while a chunk loads, and a block read at the same load may
+        // summon its click boxes again: both are settled by the next tick, where each box is looked at once more
+        Bukkit.getScheduler().runTask(this.plugin, () -> {
+            for (Entity entity : found) {
+                if (!entity.isValid()) {
+                    continue;
+                }
+                Location at = CustomBlockKey.holder(entity).getLocation();
+                if (at == null || at.getWorld() == null || !at.getWorld().isChunkLoaded(at.getBlockX() >> 4, at.getBlockZ() >> 4)) {
+                    continue;
+                }
+                CustomBlockData data = new CustomBlockData(at.getBlock(), this.plugin);
+                java.util.UUID[] boxes = data.get(CustomBlockKey.INTERACTION_UUID, me.general_breddok.blockdisplaycreator.data.manager.PersistentDataTypes.UUID_ARRAY);
+                if (data.has(CustomBlockKey.NAME) && (boxes == null || java.util.Arrays.asList(boxes).contains(entity.getUniqueId()))) {
+                    continue;
+                }
+                entity.remove();
+                if (this.clickBoxes.getAndIncrement() == 0) {
+                    Bukkit.getScheduler().runTaskLater(this.plugin, () -> this.plugin.getLogger().info(
+                            "Removed " + this.clickBoxes.getAndSet(0) + " click box(es) no custom block lists any more"), 200L);
+                }
+            }
+        });
     }
 
     private final AtomicInteger carriers = new AtomicInteger();
