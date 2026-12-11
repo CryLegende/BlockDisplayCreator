@@ -2190,6 +2190,10 @@ public final class DisplayRenderer implements Listener {
      * Shows every custom block again from its file: called once the files have been read, at start and at reload.
      */
     public synchronized void reload() {
+        // the click boxes already placed take the hover name their file has now
+        if (this.plugin.getDisplayRepairListener() != null) {
+            this.plugin.getDisplayRepairListener().nameLoadedClickBoxes(null);
+        }
         this.models.clear();
         this.unavailableModels.clear();
         this.reportedModels.clear();
@@ -2257,6 +2261,9 @@ public final class DisplayRenderer implements Listener {
      * block whose file is gone or draws nothing any more stops being shown, as at a whole reload.
      */
     public synchronized void reload(String name) {
+        if (this.plugin.getDisplayRepairListener() != null) {
+            this.plugin.getDisplayRepairListener().nameLoadedClickBoxes(name);
+        }
         this.models.remove(name);
         this.unavailableModels.remove(name);
         this.reportedModels.remove(name);

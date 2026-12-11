@@ -61,6 +61,7 @@ public class DisplayRepairListener implements Listener {
             repairAll(world.getEntitiesByClass(Display.class));
             sweepStray(world.getEntitiesByClass(Display.class));
             sweepStrayClickBoxes(world.getEntitiesByClass(org.bukkit.entity.Interaction.class));
+            nameClickBoxes(world.getEntitiesByClass(org.bukkit.entity.Interaction.class));
         }
     }
 
@@ -70,6 +71,55 @@ public class DisplayRepairListener implements Listener {
         sweepStray(event.getEntities());
         sweepEmptyCarriers(event.getEntities());
         sweepStrayClickBoxes(event.getEntities());
+        nameClickBoxes(event.getEntities());
+    }
+
+    private final AtomicInteger named = new AtomicInteger();
+
+    /**
+     * Gives every click box that loads the hover name its file now has (none, when it no longer has one): the game
+     * shows the custom name of the entity under a player's crosshair, so a placed block shows its name when it is
+     * aimed at. Blocks placed before the key existed, or while the file said something else, take it here.
+     */
+    private void nameClickBoxes(Iterable<? extends Entity> entities) {
+        for (Entity entity : entities) {
+            nameClickBox(entity, null);
+        }
+    }
+
+    private void nameClickBox(Entity entity, String blockName) {
+        if (!(entity instanceof org.bukkit.entity.Interaction box) || !box.isValid()) {
+            return;
+        }
+        try {
+            if (blockName != null && !blockName.equals(CustomBlockKey.holder(box).getName())) {
+                return;
+            }
+            if (me.general_breddok.blockdisplaycreator.custom.block.HoverNames.applyToClickBox(box) && this.named.getAndIncrement() == 0) {
+                // one line for a whole batch of chunks rather than one per block
+                Bukkit.getScheduler().runTaskLater(this.plugin, () -> this.plugin.getLogger().info(
+                        "Updated the hover name of " + this.named.getAndSet(0) + " click box(es) from their files"), 200L);
+            }
+        } catch (RuntimeException e) {
+            this.plugin.getLogger().log(Level.WARNING, "Could not name the click box at " + describe(box), e);
+        }
+    }
+
+    /**
+     * The files were read again: forgets the hover names read and gives the click boxes of the loaded chunks the ones
+     * the files have now, those of one block when a name is given.
+     */
+    public void nameLoadedClickBoxes(@org.jetbrains.annotations.Nullable String blockName) {
+        if (blockName == null) {
+            me.general_breddok.blockdisplaycreator.custom.block.HoverNames.invalidate();
+        } else {
+            me.general_breddok.blockdisplaycreator.custom.block.HoverNames.invalidate(blockName);
+        }
+        for (World world : Bukkit.getWorlds()) {
+            for (org.bukkit.entity.Interaction box : world.getEntitiesByClass(org.bukkit.entity.Interaction.class)) {
+                nameClickBox(box, blockName);
+            }
+        }
     }
 
     private final AtomicInteger clickBoxes = new AtomicInteger();

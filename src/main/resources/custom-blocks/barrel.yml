@@ -240,6 +240,10 @@ sound:
 # and checks, and the hit breaks nothing.   By def false
 #hit-clicks: true
 
+# Name the game draws above the block while a player aims at it, like the name of a named mob. Colour codes allowed (&6, &x&A&B&C&D&E&F, #ABCDEF).
+# It is set on the click boxes of the block (a block without any has no hover name).   By def none
+#hover-name: '&6Barrel'
+
 #Settings of the display section above for blocks shown through packets (packet-display in config.yml).   The fields may be missing
 #display:
 #  #How far players are sent the block, in blocks, height included.   By def the distance the world tracks display entities at

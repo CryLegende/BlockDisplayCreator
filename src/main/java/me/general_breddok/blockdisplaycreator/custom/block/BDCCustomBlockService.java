@@ -573,6 +573,9 @@ public class BDCCustomBlockService implements CustomBlockService {
         interaction.addScoreboardTag("custom-block-interaction-id:" + configuredInteractionIdentifier);
         interaction.addScoreboardTag("custom-block-location:" + location.toVector());
 
+        // the name the game shows while a player aims at it (hover-name of the file), never above it for good
+        HoverNames.apply(interaction, abstractCustomBlock.getName());
+
         return interaction;
     }
 
