@@ -13,6 +13,7 @@ import me.general_breddok.blockdisplaycreator.custom.block.option.CustomBlockOpt
 import me.general_breddok.blockdisplaycreator.file.config.loader.CustomBlockConfigurationFile;
 import me.general_breddok.blockdisplaycreator.file.config.value.BooleanConfigValue;
 import me.general_breddok.blockdisplaycreator.file.config.value.StringMessagesValue;
+import me.general_breddok.blockdisplaycreator.listener.player.PlayerInteractEntityListener;
 import me.general_breddok.blockdisplaycreator.permission.DefaultPermissions;
 import me.general_breddok.blockdisplaycreator.service.ServiceManager;
 import me.general_breddok.blockdisplaycreator.util.ChatUtil;
@@ -29,15 +30,22 @@ import org.bukkit.entity.Shulker;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.player.PlayerInteractEntityEvent;
+import org.bukkit.inventory.EquipmentSlot;
 import org.jetbrains.annotations.Nullable;
 
 
 public class EntityDamageByEntityListener implements Listener {
 
     private final ServiceManager<String, CustomBlockService> serviceManager;
+    /**
+     * What a click on a click box does, for the hits that count as one.
+     */
+    private final PlayerInteractEntityListener clicks;
 
     public EntityDamageByEntityListener(ServiceManager<String, CustomBlockService> serviceManager) {
         this.serviceManager = serviceManager;
+        this.clicks = new PlayerInteractEntityListener(serviceManager);
     }
 
     @EventHandler
@@ -52,9 +60,6 @@ public class EntityDamageByEntityListener implements Listener {
             return;
         }
 
-        if (player.getGameMode() == GameMode.ADVENTURE)
-            return;
-
         Entity entity = event.getEntity();
 
         if (!(entity instanceof Interaction) && !(entity instanceof Shulker))
@@ -63,6 +68,17 @@ public class EntityDamageByEntityListener implements Listener {
         String blockName = CustomBlockKey.holder(entity).getName();
 
         if (blockName == null)
+            return;
+
+        // a file with "hit-clicks: true" (something players strike): a hit on its click box is the click on it, with
+        // the same checks, whatever the game mode
+        if (entity instanceof Interaction && hitClicks(blockName)) {
+            event.setCancelled(true);
+            this.clicks.onPlayerInteractAtEntity(new PlayerInteractEntityEvent(player, entity, EquipmentSlot.HAND));
+            return;
+        }
+
+        if (player.getGameMode() == GameMode.ADVENTURE)
             return;
 
         event.setCancelled(true);
@@ -148,6 +164,19 @@ public class EntityDamageByEntityListener implements Listener {
             return file == null || !Boolean.FALSE.equals(file.get("breakable"));
         }
         return true;
+    }
+
+    /**
+     * Whether a hit on a click box of the placed blocks of this file counts as a click on it: when it says
+     * {@code hit-clicks: true}.
+     */
+    private static boolean hitClicks(String name) {
+        if (BlockDisplayCreator.getInstance().getCustomBlockService().getStorage() instanceof BDCCustomBlockConfigStorage storage
+                && storage.getCustomBlockRepository() != null) {
+            CustomBlockConfigurationFile file = storage.getCustomBlockRepository().getFile(name);
+            return file != null && Boolean.TRUE.equals(file.get("hit-clicks"));
+        }
+        return false;
     }
 
     private static boolean checkAccess(Player player, CustomBlock customBlock) {

@@ -76,6 +76,8 @@ A collision of a custom block is an invisible shulker that often stands in front
 
 The same holds for one placed block made unbreakable from its admin panel (below), and for the central block of a full block (`BLOCK_` models): hitting the central block no longer breaks a block its file or its panel protects.
 
+`hit-clicks: true` at the root of a block file: a hit (left click) on one of its click boxes is a click on it, with the same commands, cooldown and checks as a right click, and never breaks it. Meant for something players strike together.
+
 ## Breaking a block takes several hits
 
 In survival, a custom block breaks at the third hit (`break-hits.hits` in `config.yml`), the way a boat does: at each hit before the last one its model rocks, its top tipped away from the player around the middle of its floor, then swings back past its rest, forward again and comes to rest, smaller each time (8° at the first hit, 12° at the second), a hit sound plays and a few bits of a block fly off. The sound and the bits follow the kind of its break sound (`BLOCK_WOOD_BREAK` is `wood`: `block.wood.hit` and oak planks), from `break-hits.kinds`. Creative and spectator modes still break it at the first hit. Hits closer together than `min-ticks` count once, and the count starts again after `reset-ticks` without a hit or on another block.
