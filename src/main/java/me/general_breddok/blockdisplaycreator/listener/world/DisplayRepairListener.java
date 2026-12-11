@@ -63,7 +63,10 @@ public class DisplayRepairListener implements Listener {
             sweepStrayClickBoxes(world.getEntitiesByClass(org.bukkit.entity.Interaction.class));
             nameClickBoxes(world.getEntitiesByClass(org.bukkit.entity.Interaction.class));
         }
+        this.started = true;
     }
+
+    private volatile boolean started;
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onEntitiesLoad(EntitiesLoadEvent event) {
@@ -114,6 +117,10 @@ public class DisplayRepairListener implements Listener {
             me.general_breddok.blockdisplaycreator.custom.block.HoverNames.invalidate();
         } else {
             me.general_breddok.blockdisplaycreator.custom.block.HoverNames.invalidate(blockName);
+        }
+        if (!this.started) {
+            // the plugin is starting: repairLoaded names what is loaded once the worlds are ticking
+            return;
         }
         for (World world : Bukkit.getWorlds()) {
             for (org.bukkit.entity.Interaction box : world.getEntitiesByClass(org.bukkit.entity.Interaction.class)) {
