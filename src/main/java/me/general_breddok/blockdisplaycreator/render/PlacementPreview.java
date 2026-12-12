@@ -695,7 +695,12 @@ final class PlacementPreview implements Listener {
             return true;
         }
         CustomBlockPermissions permissions = hand.definition.getPermissions();
-        return permissions != null && !permissions.hasPermissions(player, CustomBlockPermissions.Type.PLACE);
+        if (permissions != null && !permissions.hasPermissions(player, CustomBlockPermissions.Type.PLACE)) {
+            return true;
+        }
+        // an island already holding as many decorations as its limit (sums held in memory, the limit read once a second)
+        me.general_breddok.blockdisplaycreator.island.IslandDecorations decorations = this.plugin.getIslandDecorations();
+        return decorations != null && decorations.wouldRefuse(player, location, hand.name);
     }
 
     /**

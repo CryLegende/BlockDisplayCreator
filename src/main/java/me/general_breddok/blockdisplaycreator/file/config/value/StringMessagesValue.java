@@ -19,6 +19,9 @@ public final class StringMessagesValue implements ConstantConfigValue<String> {
     public static String ISLAND_DENIED_BREAK;
     public static String ISLAND_DENIED_INTERACT;
 
+    public static String ISLAND_DECORATION_LIMIT_REACHED;
+    public static String ISLAND_DECORATION_LIMIT_COMMAND_HOVER;
+
     public static String CUSTOM_BLOCK_PLACE_FAIL_REASON_SOLID_BLOCK;
     public static String CUSTOM_BLOCK_PLACE_FAIL_REASON_CHUNK_NOT_LOADED;
     public static String CUSTOM_BLOCK_PLACE_FAIL_REASON_CUSTOM_BLOCK_PRESENT;
@@ -71,6 +74,10 @@ public final class StringMessagesValue implements ConstantConfigValue<String> {
         ISLAND_DENIED_PLACE = configuration.get("island-denied.place", "&c&lError | &7This island is protected. You cannot place custom blocks here.");
         ISLAND_DENIED_BREAK = configuration.get("island-denied.break", "&c&lError | &7This island is protected. You cannot break custom blocks here.");
         ISLAND_DENIED_INTERACT = configuration.get("island-denied.interact", "&c&lError | &7This island is protected. You cannot interact with custom blocks here.");
+
+        ISLAND_DECORATION_LIMIT_REACHED = configuration.get("island-decoration-limit.reached",
+                "&7&l« &c&lSH &8&l» &7Votre île a déjà &c{nombre} &7décorations sur &c{limite}&7. Augmentez la limite avec &a[/is upgrade]&7.");
+        ISLAND_DECORATION_LIMIT_COMMAND_HOVER = configuration.get("island-decoration-limit.command-hover", "&7Cliquez pour lancer &f{commande}");
 
         CUSTOM_BLOCK_PLACE_FAIL_REASON_SOLID_BLOCK = configuration.get("custom-block.place.fail-reason.solid-block",
                 "Block at location %x% %y% %z% in world %world% is solid and break_solid_material option is not set.");

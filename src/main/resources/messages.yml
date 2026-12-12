@@ -25,6 +25,12 @@ island-denied:
   break: "&c&lError | &7This island is protected. You cannot break custom blocks here."
   interact: "&c&lError | &7This island is protected. You cannot interact with custom blocks here."
 
+#Message displayed to a player whose decoration is refused because his island already holds as many as its limit
+#(island-decoration-limit in config.yml): {nombre} = decorations on the island, {limite} = its limit. A [/command] is
+#shown without its brackets and runs when clicked; command-hover is the text shown over it ({commande} = the command).
+island-decoration-limit:
+  reached: "&7&l« &c&lSH &8&l» &7Votre île a déjà &c{nombre} &7décorations sur &c{limite}&7. Augmentez la limite avec &a[/is upgrade]&7."
+  command-hover: "&7Cliquez pour lancer &f{commande}"
 
 custom-block:
   place:

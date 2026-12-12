@@ -1204,7 +1204,11 @@ public class BDCCustomBlockService implements CustomBlockService {
      */
     public static CustomBlockData createCustomBlockData(CustomBlock customBlock, List<UUID> displayVehicleUuids) {
         CustomBlockData customBlockData = new CustomBlockData(customBlock.getLocation().getBlock(), BlockDisplayCreator.getInstance());
+        // the island decoration counts follow each block written or overwritten there
+        me.general_breddok.blockdisplaycreator.island.IslandDecorations.removedAt(customBlockData.getBlock(),
+                customBlockData.get(CustomBlockKey.NAME, PersistentDataType.STRING));
         customBlockData.set(CustomBlockKey.NAME, PersistentDataType.STRING, customBlock.getName());
+        me.general_breddok.blockdisplaycreator.island.IslandDecorations.addedAt(customBlockData.getBlock(), customBlock.getName());
         customBlockData.set(CustomBlockKey.SERVICE_CLASS, PersistentDataType.STRING, BDCCustomBlockService.class.getName());
         customBlockData.set(CustomBlockKey.DISPLAY_UUID, PersistentDataTypes.UUID_ARRAY, displayVehicleUuids.toArray(UUID[]::new));
         customBlockData.set(CustomBlockKey.INTERACTION_UUID, PersistentDataTypes.UUID_ARRAY, customBlock.getInteractions().stream().map(Entity::getUniqueId).toList().toArray(UUID[]::new));
@@ -1261,6 +1265,8 @@ public class BDCCustomBlockService implements CustomBlockService {
      * @param customBlockData the custom block data to clear
      */
     public static void clearCustomBlockData(CustomBlockData customBlockData) {
+        me.general_breddok.blockdisplaycreator.island.IslandDecorations.removedAt(customBlockData.getBlock(),
+                customBlockData.get(CustomBlockKey.NAME, PersistentDataType.STRING));
         customBlockData.remove(CustomBlockKey.NAME);
         customBlockData.remove(CustomBlockKey.SERVICE_CLASS);
         customBlockData.remove(CustomBlockKey.DISPLAY_UUID);

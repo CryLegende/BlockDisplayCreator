@@ -1347,6 +1347,8 @@ public class BlockDisplayCreatorCAPICommand {
                     CustomBlockData customBlockData = new CustomBlockData(location.getBlock(), BlockDisplayCreator.getInstance());
 
                     if (customBlockData.has(CustomBlockKey.NAME)) {
+                        me.general_breddok.blockdisplaycreator.island.IslandDecorations.removedAt(location.getBlock(),
+                                customBlockData.get(CustomBlockKey.NAME, org.bukkit.persistence.PersistentDataType.STRING));
                         customBlockData.remove(CustomBlockKey.NAME);
                         customBlockData.remove(CustomBlockKey.SERVICE_CLASS);
                         customBlockData.remove(CustomBlockKey.LOCATION);

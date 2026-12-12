@@ -10,6 +10,27 @@ blocks-interaction: true
 #If a negative number is specified, the check will not be performed.   By def -1
 max-entities-per-chunk: -1
 
+#How many decorations a SuperiorSkyblock2 island may hold: a player placing one more on an island that already has as many
+#is refused (message island-decoration-limit.reached, the item stays in his hand, the placement preview outlines it in red).
+#Nothing placed is ever removed: an island above its limit keeps its decorations, moves them with the gizmo, and may place
+#again once it has fewer. Empty: no limit. A number, or a text with PlaceholderAPI placeholders read for the owner of the
+#island the block is placed on, online or not ("%shameliorations_valeur_decorations%"). A text that does not give a whole
+#number of 0 or more is told once in the console and leaves the island without a limit. No limit outside the islands, on
+#the spawn island, or for those with bdc.bypass.island-decoration-limit (operators). Blocks placed from the console or by
+#other plugins are counted but never refused. Read again at /bdc reload.   By def ""
+island-decoration-limit: ""
+#The folders of custom-blocks/ whose blocks are not decorations: never counted, never refused. A block counts by the first
+#folder its file is in under custom-blocks/ (custom-blocks/deco/noel/Sapin.yml counts as deco).
+island-decoration-excluded-folders:
+- admin
+- import
+- arene
+- evenements
+- jake
+- blocs
+#Sound played to a player whose placement the limit refuses (a Bukkit sound name or a Minecraft key, none for no sound).   By def BLOCK_NOTE_BLOCK_BASS
+island-decoration-limit-sound: BLOCK_NOTE_BLOCK_BASS
+
 #If set to true, the display entities of custom blocks are not created on the server: their model is sent to the players around them.
 #Blocks already placed are converted when their chunk loads, and converted back if this is set to false again.
 #Needs a Paper server; on other servers custom blocks keep their display entities.   By def true

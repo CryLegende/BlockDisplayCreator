@@ -35,6 +35,9 @@ Branch `skyhand` of this fork. On top of the plugin above, custom blocks can be 
 - `/bdc import <number or link on block-display.com> <name> [click|loop|place] [turn]` creates the file of a block from a model of the site.
 - `/bdc animation play|stop|list ...` plays an animation of a placed block for chosen players or for everyone.
 - `/bdc custom-block place <block> <x> <y> <z> [world] [face] [yaw] [options]` places a block from a player, a command block or the console.
+- `island-decoration-limit` limits the decorations of each SuperiorSkyblock2 island, counted loaded or not (see [Decorations per island](#decorations-per-island)).
+
+Build: `mvn -o clean package` with a JDK 21 (`JAVA_HOME`), as the jar on the servers is built; the unit tests of the island counts run with it.
 
 The frames of a loop only send each part what changed since the previous frame that moved it (`animation-frame-deltas` in `config.yml`, `true` by default, read again at `/bdc reload`): a field of the pose or the interpolation duration that is the same as in that frame is left out, and the client keeps it. The start of the interpolation always goes, and so does at least one field of the pose, as a client works out where it interpolates from when one is written. A part that another animation also moves, or that a `look-at` turns towards a player, is sent whole as before, and so is every part a client may not hold the previous frame for (a player who just came in range, an animation played for him alone, a block that was moved or resized): its next frame goes whole to everyone, then the deltas go on. `false` sends every frame whole.
 
@@ -92,12 +95,34 @@ Every check of a break comes first (`breakable: false`, an unbreakable block, th
 
 A player holding the item of a custom block in his main hand sees that block where a right click would place it, before placing it: its model at rest, outlined, sent to him alone, at the reach his game mode gives him (4.5 blocks in survival, 5 in creative). It stands and turns exactly as the placement would put it: the same block, the same face (a wall, or the floor in front of it for `vertical_with_horizontal`), the yaw snapped to the sides of its file. It follows his look, and turns with him.
 
-- White outline where the block can be placed, red where placing it would be refused: a region or an island he may not build on (`place-cb`, `PLACE_CB`), `blocks-placement` and its permission, the permissions of the file, a full chunk (`max-entities-per-chunk`), a block in the way.
+- White outline where the block can be placed, red where placing it would be refused: a region or an island he may not build on (`place-cb`, `PLACE_CB`), `blocks-placement` and its permission, the permissions of the file, a full chunk (`max-entities-per-chunk`), an island that already holds as many decorations as its limit (below), a block in the way.
 - Nothing is shown when the click would do something else: no block within reach, an entity closer than the block (a click box, a mob, a frame, an armor stand), a block that opens (a chest) unless he sneaks, a custom block already there, adventure or spectator mode, an open gizmo.
 - Bedrock players (a name starting with `placement-preview.bedrock-prefix`, `.` by default, or a Floodgate UUID) see none: their client draws no outline, the model would look placed.
 - `placement-preview` in `config.yml`: `enabled`, `color` and `refused-color` (`#RRGGBB`), `glide` (ticks the preview glides over when it moves, 2).
 
 Cost: the players holding a custom block are looked at every tick, and only when they moved or turned (a still one every half second); the others every half second, or at once when they change the item held. A move sends the player alone one teleport per part, at most every two ticks. Measured after warm-up: about 3 µs a tick for a player standing with a custom block in hand, 9 µs for one turning his head all the time, nothing worth counting for the others. `/bdc animation stats` tells what the previews cost since it was last asked.
+
+## Decorations per island
+
+With SuperiorSkyblock2, the decorations a player may place on an island can be limited. Nothing placed is ever removed: an island above its limit keeps its decorations, moves them with the gizmo, and may place again once it holds fewer.
+
+| `config.yml` | Default | |
+|---|---|---|
+| `island-decoration-limit` | `""` | Empty: no limit. A number, or a text with PlaceholderAPI placeholders read for the owner of the island the block is placed on, online or not (`"%shameliorations_valeur_decorations%"`). A text that does not give a whole number of 0 or more is told once in the console (`config.yml, island-decoration-limit: "…" gives "…"`) and leaves the island without a limit. |
+| `island-decoration-excluded-folders` | `admin`, `import`, `arene`, `evenements`, `jake`, `blocs` | Folders of `custom-blocks/` whose blocks are not decorations: never counted, never refused. A block counts by the first folder its file is in (`custom-blocks/deco/noel/Sapin.yml` is in `deco`); a block whose file is gone does not count. |
+| `island-decoration-limit-sound` | `BLOCK_NOTE_BLOCK_BASS` | Played to the player whose placement is refused (a Bukkit sound name or a Minecraft key, `none` for none). |
+
+All three are read again at `/bdc reload`, and added to an older `config.yml` at start.
+
+- A player right-clicking with a decoration on an island that already holds as many as its limit places nothing and keeps his item; he is told `island-decoration-limit.reached` of `messages.yml` (`{nombre}` decorations on the island, `{limite}` its limit; a `[/command]` is shown without its brackets and runs when clicked, `island-decoration-limit.command-hover` over it) and hears the sound above. His placement preview is outlined in red there.
+- No limit outside the islands, on the spawn island, for a block of an excluded folder, or for those with `bdc.bypass.island-decoration-limit` (operators, and `bdc.bypass.*`). Blocks placed from the console (`/bdc custom-block place`) or by other plugins count but are never refused.
+- The count and the placement are made together for one island: two players placing at once cannot both take its last place.
+
+PlaceholderAPI (identifier `customblock`): `%customblock_ile_decorations%` is the number of decorations on the island of the player, online or not (0 without an island), as the limit counts them. The `%customblock_x%`… of block commands are not PlaceholderAPI placeholders and are left to the plugin.
+
+How islands are counted. Placed blocks live in the data of their chunk, and most islands are not loaded: `packet-display-chunks.txt` keeps, beside each chunk the renderer lists, the custom blocks it holds by name (`world;x;z;Name=2,Other=1`, `world;x;z;` for none, `world;x;z;reset` for a chunk wiped while unloaded). A tally changes with each block placed, broken, moved or renamed and each chunk wiped (an island deleted), and is read again from the chunk itself each time it loads. An island counts the blocks of the chunks of its area whose name counts: sums held in memory, cheap and safe from any thread, the chunks kept by squares of 16 x 16 chunks so that an island looks only into the squares it spans. Which folders count is applied at that moment, so changing the excluded folders or moving a file needs nothing read again.
+
+At start, the chunks listed without a tally (a file written before this version) are read once in the background: the saved data of each chunk is read by the server's own region file reader on its input/output threads, the chunk left unloaded (no block, entity or plugin event), 16 at a time; the main thread only asks. The log then says `Island decoration counts ready: N chunks, M decorations (…)`. On a copy of Opale's 503 island chunks: read in 1.6 s, the first 5 s after the start at 2.2 ms a tick on average against 1.6 ms with nothing to read (loading the chunks instead took 4.7 s at 20 ms a tick), and the same tallies as a scan of the region files. A server without that reader loads the chunks instead, two at a time. Chunks outside the island worlds, and chunks holding custom blocks the renderer never listed (old blocks of chunks not loaded since), are counted when they next load. An older plugin put back reads the file as before: the reset marks keep their form, a counted line is a key of no chunk to it.
 
 ## Breaking a model and taking its item by aiming at it
 

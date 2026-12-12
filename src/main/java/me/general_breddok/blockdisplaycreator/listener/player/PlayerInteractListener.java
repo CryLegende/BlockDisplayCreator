@@ -13,6 +13,7 @@ import me.general_breddok.blockdisplaycreator.entity.GroupSummoner;
 import me.general_breddok.blockdisplaycreator.file.config.value.BooleanConfigValue;
 import me.general_breddok.blockdisplaycreator.file.config.value.LongConfigValue;
 import me.general_breddok.blockdisplaycreator.file.config.value.StringMessagesValue;
+import me.general_breddok.blockdisplaycreator.island.IslandDecorations;
 import me.general_breddok.blockdisplaycreator.permission.DefaultPermissions;
 import me.general_breddok.blockdisplaycreator.rotation.BlockRotation;
 import me.general_breddok.blockdisplaycreator.rotation.EntityRotation;
@@ -139,16 +140,25 @@ public class PlayerInteractListener implements Listener {
             }
         }
 
-        if (abstractCustomBlock.getSaveSystem().equals("item")) {
-            configureDataFromItem(item, blockLocation, abstractCustomBlock);
-        }
-
         CustomBlockRotation customBlockRotation = new BDCCustomBlockRotation(blockFace, EntityRotation.toOppositeYaw(player.getLocation().getYaw()));
-        CustomBlock customBlock = null;
-        try {
-            customBlock = customBlockService.placeBlock(abstractCustomBlock, blockLocation, customBlockRotation, player);
-        } catch (IllegalArgumentException ignore) {
+        CustomBlock[] placed = new CustomBlock[1];
+        Runnable placement = () -> {
+            if (abstractCustomBlock.getSaveSystem().equals("item")) {
+                configureDataFromItem(item, blockLocation, abstractCustomBlock);
+            }
+            try {
+                placed[0] = customBlockService.placeBlock(abstractCustomBlock, blockLocation, customBlockRotation, player);
+            } catch (IllegalArgumentException ignore) {
+            }
+        };
+        // the decorations an island may hold (island-decoration-limit): refused, the player keeps his item
+        IslandDecorations decorations = BlockDisplayCreator.getInstance().getIslandDecorations();
+        if (decorations == null) {
+            placement.run();
+        } else if (!decorations.placeWithinLimit(player, blockLocation, blockName, placement)) {
+            return;
         }
+        CustomBlock customBlock = placed[0];
 
         if (customBlock != null && !(player.getGameMode() == GameMode.CREATIVE || player.getGameMode() == GameMode.SPECTATOR)) {
             item.setAmount(item.getAmount() - 1);

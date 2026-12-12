@@ -174,7 +174,10 @@ public class BDCCustomBlock extends BDCAbstractCustomBlock implements CustomBloc
 
         CustomBlockData customBlockData = new CustomBlockData(this.location.getBlock(), BlockDisplayCreator.getInstance());
 
+        me.general_breddok.blockdisplaycreator.island.IslandDecorations.removedAt(customBlockData.getBlock(),
+                customBlockData.get(CustomBlockKey.NAME, PersistentDataType.STRING));
         customBlockData.set(CustomBlockKey.NAME, PersistentDataType.STRING, name);
+        me.general_breddok.blockdisplaycreator.island.IslandDecorations.addedAt(customBlockData.getBlock(), name);
 
         this.displays.forEach(display -> CustomBlockKey.holder(display).setName(name));
         this.interactions.forEach(interaction -> CustomBlockKey.holder(interaction).setName(name));

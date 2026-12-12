@@ -10,6 +10,7 @@ import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockKey;
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockRotation;
 import me.general_breddok.blockdisplaycreator.data.manager.PersistentDataTypes;
 import me.general_breddok.blockdisplaycreator.file.config.value.BooleanConfigValue;
+import me.general_breddok.blockdisplaycreator.island.IslandDecorations;
 import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
 import org.bukkit.Location;
@@ -114,9 +115,15 @@ public final class DisplayRenderer implements Listener {
      */
     private static final int VISIBILITY_PERIOD = 20;
     private static final String VISIBLE_IF = "display.visible-if";
+    /**
+     * The chunks holding custom blocks shown through packets, read and written by {@link IslandDecorations}.
+     */
     private static final String REGISTRY_FILE = "packet-display-chunks.txt";
     private static final String OPTIMISED_FILE = "animation-cache.txt";
-    private static final String RESET_MARK = ";reset";
+    /**
+     * Ticks between two writes of {@link #REGISTRY_FILE} when it changed.
+     */
+    private static final int REGISTRY_SAVE_PERIOD = 20;
 
     private final BlockDisplayCreator plugin;
     private final NmsBridge nms;
@@ -2309,9 +2316,26 @@ public final class DisplayRenderer implements Listener {
     public synchronized void resetChunk(World world, int chunkX, int chunkZ) {
         if (world.isChunkLoaded(chunkX, chunkZ)) {
             wipe(world.getChunkAt(chunkX, chunkZ));
-        } else if (this.registry.replace(registryKey(world, chunkX, chunkZ), Boolean.FALSE, Boolean.TRUE)) {
+            return;
+        }
+        String key = registryKey(world, chunkX, chunkZ);
+        IslandDecorations decorations = this.plugin.getIslandDecorations();
+        // a chunk holding custom blocks shown otherwise (no model file, display entities of their own) is wiped too:
+        // the island counts would otherwise find them again when it loads
+        if (this.registry.replace(key, Boolean.FALSE, Boolean.TRUE)
+                || decorations != null && decorations.holdsCustomBlocks(world.getName(), chunkX, chunkZ) && this.registry.putIfAbsent(key, Boolean.TRUE) == null) {
             this.registryDirty = true;
         }
+        if (decorations != null) {
+            decorations.cleared(world, chunkX, chunkZ);
+        }
+    }
+
+    /**
+     * Whether a chunk not loaded when it was wiped waits to be cleaned of its custom blocks when it next loads.
+     */
+    public boolean isResetPending(World world, int chunkX, int chunkZ) {
+        return Boolean.TRUE.equals(this.registry.get(registryKey(world, chunkX, chunkZ)));
     }
 
     /**
@@ -2338,9 +2362,10 @@ public final class DisplayRenderer implements Listener {
         this.privatePlays.clear();
         this.comingBack.clear();
         this.attentive.clear();
-        if (this.registryDirty) {
+        IslandDecorations decorations = this.plugin.getIslandDecorations();
+        if (this.registryDirty || decorations != null && decorations.isDirty()) {
             this.registryDirty = false;
-            saveRegistry();
+            saveRegistry(true);
         }
         this.optimiser.shutdownNow();
         if (this.optimisedDirty) {
@@ -2518,9 +2543,9 @@ public final class DisplayRenderer implements Listener {
         if (this.anyConditional && this.tick % VISIBILITY_PERIOD == 0) {
             recheck();
         }
-        if (this.registryDirty) {
+        if (this.tick % REGISTRY_SAVE_PERIOD == 0 && (this.registryDirty || this.plugin.getIslandDecorations() != null && this.plugin.getIslandDecorations().isDirty())) {
             this.registryDirty = false;
-            saveRegistry();
+            saveRegistry(false);
         }
         long spent = System.nanoTime() - begun;
         this.tickNanos += spent;
@@ -2763,6 +2788,10 @@ public final class DisplayRenderer implements Listener {
             if (data.has(CustomBlockKey.NAME)) {
                 data.clear();
             }
+        }
+        IslandDecorations decorations = this.plugin.getIslandDecorations();
+        if (decorations != null) {
+            decorations.cleared(chunk.getWorld(), chunk.getX(), chunk.getZ());
         }
     }
 
@@ -4893,39 +4922,30 @@ public final class DisplayRenderer implements Listener {
         }
     }
 
-    private Path registryPath() {
-        return this.plugin.getDataFolder().toPath().resolve(REGISTRY_FILE);
-    }
-
+    /**
+     * The file is shared with the island decoration counts, which add to each chunk the custom blocks it holds (see
+     * {@link me.general_breddok.blockdisplaycreator.island.ChunkRegistryLine}): they read and write it.
+     */
     private void loadRegistry() {
-        Path path = registryPath();
-        if (Files.isRegularFile(path)) {
-            try {
-                for (String line : Files.readAllLines(path)) {
-                    line = line.trim();
-                    if (line.endsWith(RESET_MARK)) {
-                        this.registry.put(line.substring(0, line.length() - RESET_MARK.length()), Boolean.TRUE);
-                    } else if (!line.isEmpty()) {
-                        this.registry.put(line, Boolean.FALSE);
-                    }
-                }
-            } catch (IOException e) {
-                this.plugin.getLogger().log(Level.WARNING, "Could not read " + REGISTRY_FILE, e);
-            }
+        IslandDecorations decorations = this.plugin.getIslandDecorations();
+        if (decorations != null) {
+            // a chunk listed twice (a line written by an older plugin beside a counted one) waits to be wiped if either says so
+            decorations.readRegistry((chunk, reset) -> this.registry.merge(chunk, reset, Boolean::logicalOr));
         }
     }
 
-    private void saveRegistry() {
-        Path path = registryPath();
-        List<String> lines = new ArrayList<>(this.registry.size());
-        this.registry.forEach((chunk, reset) -> lines.add(reset ? chunk + RESET_MARK : chunk));
-        try {
-            Files.createDirectories(path.getParent());
-            Path temporary = path.resolveSibling(REGISTRY_FILE + ".tmp");
-            Files.write(temporary, lines);
-            Files.move(temporary, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-        } catch (IOException e) {
-            this.plugin.getLogger().log(Level.WARNING, "Could not write " + REGISTRY_FILE, e);
+    /**
+     * @param now whether to write it at once (the plugin is being disabled), rather than soon, off the main thread
+     */
+    private void saveRegistry(boolean now) {
+        IslandDecorations decorations = this.plugin.getIslandDecorations();
+        if (decorations == null) {
+            return;
+        }
+        if (now) {
+            decorations.saveNow(this.registry);
+        } else {
+            decorations.saveSoon(this.registry);
         }
     }
 

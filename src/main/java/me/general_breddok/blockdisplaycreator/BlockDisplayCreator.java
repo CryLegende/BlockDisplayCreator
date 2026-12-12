@@ -104,6 +104,10 @@ public final class BlockDisplayCreator extends JavaPlugin {
      */
     DisplayRenderer displayRenderer;
     /**
+     * The decorations of each island and their limit (island-decoration-limit in config.yml).
+     */
+    me.general_breddok.blockdisplaycreator.island.IslandDecorations islandDecorations;
+    /**
      * Indicates if CommandAPI is supported on the current server version.
      */
     boolean capi = false;
@@ -209,10 +213,15 @@ public final class BlockDisplayCreator extends JavaPlugin {
                 this.getResource("custom-blocks/barrel.yml")
         );
 
+        // before the renderer: they share the file of the chunks holding custom blocks
+        this.islandDecorations = new me.general_breddok.blockdisplaycreator.island.IslandDecorations(this);
         this.displayRenderer = DisplayRenderer.create(this);
 
         reloadConfig();
         registerEvents();
+        getServer().getPluginManager().registerEvents(this.islandDecorations, this);
+        this.islandDecorations.start();
+        this.islandDecorations.registerPlaceholders();
 
         pluginMetrics = new BlockDisplayCreatorMetrics(this, 26735);
         checkForUpdates();
@@ -310,6 +319,9 @@ public final class BlockDisplayCreator extends JavaPlugin {
             this.displayRepairListener.invalidate();
         }
         this.initializeConfigValues();
+        if (this.islandDecorations != null) {
+            this.islandDecorations.reloadSettings();
+        }
     }
 
     /**
@@ -352,6 +364,8 @@ public final class BlockDisplayCreator extends JavaPlugin {
         }
         if (this.displayRenderer != null) {
             this.displayRenderer.shutdown();
+        } else if (this.islandDecorations != null && this.islandDecorations.isDirty()) {
+            this.islandDecorations.saveNow(java.util.Map.of());
         }
         this.dependentPluginsManager.terminatePacketEvents();
     }
