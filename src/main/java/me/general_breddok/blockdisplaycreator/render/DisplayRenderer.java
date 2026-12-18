@@ -4884,13 +4884,34 @@ public final class DisplayRenderer implements Listener {
     private int radius(World world) {
         Integer range = this.ranges.get(world.getName());
         if (range == null) {
-            YamlConfiguration spigot = Bukkit.spigot().getConfig();
-            int blocks = spigot.getInt("world-settings." + world.getName() + ".entity-tracking-range.display",
-                    spigot.getInt("world-settings.default.entity-tracking-range.display", 128));
+            int blocks = displayTrackingRange(world);
             range = Math.max(1, Math.min((blocks + 15) >> 4, world.getViewDistance()));
             this.ranges.put(world.getName(), range);
         }
         return range;
+    }
+
+    /**
+     * The distance, in blocks, the server tracks display entities at in this world. Up to 26.3 it is in
+     * spigot.yml; since 26.4 Paper keeps it in the world's own configuration (entities.tracking-range.display).
+     */
+    private static int displayTrackingRange(World world) {
+        try {
+            YamlConfiguration spigot = Bukkit.spigot().getConfig();
+            return spigot.getInt("world-settings." + world.getName() + ".entity-tracking-range.display",
+                    spigot.getInt("world-settings.default.entity-tracking-range.display", 128));
+        } catch (NoSuchMethodError | UnsupportedOperationException ignored) {
+            // 26.4: no spigot.yml any more
+        }
+        try {
+            Object level = world.getClass().getMethod("getHandle").invoke(world);
+            Object config = level.getClass().getMethod("paperConfig").invoke(level);
+            Object entities = config.getClass().getField("entities").get(config);
+            Object trackingRange = entities.getClass().getField("trackingRange").get(entities);
+            return trackingRange.getClass().getField("display").getInt(trackingRange);
+        } catch (ReflectiveOperationException | RuntimeException exception) {
+            return 128;
+        }
     }
 
     /**
