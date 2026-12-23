@@ -1149,6 +1149,10 @@ public final class DisplayRenderer implements Listener {
          * What draws it, null once it is no longer shown.
          */
         PlacedDisplay placed;
+        /**
+         * The only player it is sent to, null for everyone close enough.
+         */
+        private UUID only;
 
         private ShownModel(org.bukkit.plugin.Plugin owner, String model, Location location) {
             this.owner = owner;
@@ -1223,6 +1227,17 @@ public final class DisplayRenderer implements Listener {
      */
     @Nullable
     public synchronized ShownModel show(org.bukkit.plugin.Plugin owner, String model, Location where, float size) {
+        return show(owner, model, where, size, (Player) null);
+    }
+
+    /**
+     * {@link #show(org.bukkit.plugin.Plugin, String, Location, float)} for one player: nobody else is ever sent the
+     * model, its frames or its sounds (a preview before buying).
+     *
+     * @param only the only player who sees it, null for everyone close enough
+     */
+    @Nullable
+    public synchronized ShownModel show(org.bukkit.plugin.Plugin owner, String model, Location where, float size, @Nullable Player only) {
         java.util.Objects.requireNonNull(owner, "owner");
         java.util.Objects.requireNonNull(model, "model");
         World world = where.getWorld();
@@ -1249,6 +1264,7 @@ public final class DisplayRenderer implements Listener {
         // its size is applied as an operator's resize is, around the point it stands on
         placed.shift[5] = size;
         ShownModel shown = new ShownModel(owner, model, where.clone());
+        shown.only = only == null ? null : only.getUniqueId();
         shown.placed = placed;
         placed.shownFor = shown;
         placed.bind(read, this.nms);
@@ -3154,6 +3170,10 @@ public final class DisplayRenderer implements Listener {
      * him: it is then sent once its conditions turn true.
      */
     private void reach(Viewer viewer, PlacedDisplay placed) {
+        if (placed.shownFor != null && placed.shownFor.only != null
+                && !placed.shownFor.only.equals(viewer.player.getUniqueId())) {
+            return;
+        }
         if (placed.model.conditional()) {
             viewer.guarded.add(placed);
             if (!visibleTo(viewer.player, placed)) {
@@ -3412,7 +3432,8 @@ public final class DisplayRenderer implements Listener {
         Location where = placed.base();
         double range = animation.soundRange;
         boolean near = animation.distance > 0;
-        if (range <= 0 && !placed.model.conditional() && !near) {
+        boolean alone = placed.shownFor != null && placed.shownFor.only != null;
+        if (range <= 0 && !placed.model.conditional() && !near && !alone) {
             placed.world.playSound(where, sound, volume, pitch);
             return;
         }
