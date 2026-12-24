@@ -5,6 +5,7 @@ import me.general_breddok.blockdisplaycreator.custom.ConfiguredInteraction;
 import me.general_breddok.blockdisplaycreator.custom.block.AbstractCustomBlock;
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlock;
 import me.general_breddok.blockdisplaycreator.file.config.loader.CustomBlockYamlFile;
+import me.general_breddok.blockdisplaycreator.sound.Sounds;
 import me.general_breddok.blockdisplaycreator.util.ChatUtil;
 import me.general_breddok.blockdisplaycreator.util.ItemUtil;
 import net.md_5.bungee.api.chat.BaseComponent;
@@ -938,15 +939,9 @@ public final class AdminMenu implements Listener {
 
     private void sound(Player player, String which, Sound fallback) {
         Object name = this.plugin.getYamlConfiguration().get("gizmo.admin-sounds." + which);
-        Sound sound = fallback;
-        if (name != null && !String.valueOf(name).isBlank()) {
-            try {
-                sound = Sound.valueOf(String.valueOf(name).trim().toUpperCase(Locale.ROOT));
-            } catch (IllegalArgumentException ignored) {
-                // an unknown sound plays the default one
-            }
-        }
-        player.playSound(player.getLocation(), sound, 0.6f, 1f);
+        Sound sound = name == null ? null : Sounds.byName(String.valueOf(name));
+        // an unknown sound plays the default one
+        player.playSound(player.getLocation(), sound == null ? fallback : sound, 0.6f, 1f);
     }
 
     // ---------- What the panel needs to know of a block ----------

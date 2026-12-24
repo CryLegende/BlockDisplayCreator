@@ -10,6 +10,7 @@ import me.general_breddok.blockdisplaycreator.file.config.loader.CustomBlockConf
 import me.general_breddok.blockdisplaycreator.file.config.loader.CustomBlockRepository;
 import me.general_breddok.blockdisplaycreator.file.config.value.StringMessagesValue;
 import me.general_breddok.blockdisplaycreator.render.DisplayRenderer;
+import me.general_breddok.blockdisplaycreator.sound.Sounds;
 import me.general_breddok.blockdisplaycreator.util.ChatUtil;
 import net.md_5.bungee.api.chat.BaseComponent;
 import net.md_5.bungee.api.chat.ClickEvent;
@@ -492,11 +493,12 @@ public final class IslandDecorations implements Listener {
         if (name == null || name.isBlank() || name.equalsIgnoreCase("none")) {
             return;
         }
-        try {
-            player.playSound(player.getLocation(), Sound.valueOf(name.toUpperCase(Locale.ROOT)), 1f, 1f);
-        } catch (IllegalArgumentException e) {
+        Sound sound = Sounds.byName(name);
+        if (sound != null) {
+            player.playSound(player.getLocation(), sound, 1f, 1f);
+        } else {
             // a Minecraft key (block.note_block.bass) rather than a Bukkit name
-            player.playSound(player.getLocation(), name.toLowerCase(Locale.ROOT), 1f, 1f);
+            player.playSound(player.getLocation(), name.trim().toLowerCase(Locale.ROOT), 1f, 1f);
         }
     }
 

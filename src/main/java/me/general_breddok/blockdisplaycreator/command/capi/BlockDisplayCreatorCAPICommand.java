@@ -24,8 +24,8 @@ import me.general_breddok.blockdisplaycreator.file.config.loader.CustomBlockFile
 import me.general_breddok.blockdisplaycreator.file.config.value.StringMessagesValue;
 import me.general_breddok.blockdisplaycreator.permission.DefaultPermissions;
 import me.general_breddok.blockdisplaycreator.placeholder.universal.LocationPlaceholder;
+import me.general_breddok.blockdisplaycreator.sound.Sounds;
 import me.general_breddok.blockdisplaycreator.util.*;
-import me.general_breddok.blockdisplaycreator.version.VersionCompat;
 import me.general_breddok.blockdisplaycreator.web.bdengine.BDEModel;
 import me.general_breddok.blockdisplaycreator.web.bdengine.NetworkBDEModel;
 import me.general_breddok.blockdisplaycreator.web.exception.InvalidResponseException;
@@ -1121,7 +1121,7 @@ public class BlockDisplayCreatorCAPICommand {
                                                                                                                                 .replaceSuggestions((info, builder) -> {
                                                                                                                                     String remaining = builder.getRemainingLowerCase();
 
-                                                                                                                                    VersionCompat.getSoundNames().forEach(soundName -> {
+                                                                                                                                    Sounds.names().forEach(soundName -> {
                                                                                                                                         String soundNameLowerCase = soundName.toLowerCase();
 
                                                                                                                                         if (soundNameLowerCase.contains(remaining)) {
@@ -1133,13 +1133,13 @@ public class BlockDisplayCreatorCAPICommand {
                                                                                                                                             String block = (String) args.get("block");
                                                                                                                                             String soundName = (String) args.get("sound-name");
 
-                                                                                                                                            if (!VersionCompat.getSoundNames().contains(soundName.toUpperCase())) {
+                                                                                                                                            Sound sound = Sounds.byName(soundName);
+                                                                                                                                            if (sound == null) {
                                                                                                                                                 ChatUtil.sendMessage(sender, "&cInvalid sound type: " + soundName);
+                                                                                                                                                return;
                                                                                                                                             }
 
                                                                                                                                             if (sender instanceof Player player) {
-                                                                                                                                                Sound sound = Sound.valueOf(soundName.toUpperCase());
-
                                                                                                                                                 player.playSound(player.getLocation(), sound, 1.0f, 1.0f);
                                                                                                                                             }
 

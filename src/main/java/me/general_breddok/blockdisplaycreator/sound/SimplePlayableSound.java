@@ -71,7 +71,10 @@ public class SimplePlayableSound implements ConfigurationSerializable, PlayableS
             return null;
         }
 
-        Sound soundType = Sound.valueOf(soundTypeName.toUpperCase());
+        Sound soundType = Sounds.byName(soundTypeName);
+        if (soundType == null) {
+            throw new IllegalArgumentException(soundTypeName + " is not a sound");
+        }
         float volume = ((Number) serialized.getOrDefault("volume", 1.0f)).floatValue();
         float pitch = ((Number) serialized.getOrDefault("pitch", 1.0f)).floatValue();
 
@@ -135,7 +138,7 @@ public class SimplePlayableSound implements ConfigurationSerializable, PlayableS
     @Override
     public Map<String, Object> serialize() {
         Map<String, Object> serialized = new HashMap<>();
-        serialized.put("sound-type", soundType.name());
+        serialized.put("sound-type", Sounds.name(soundType));
         serialized.put("volume", volume);
         serialized.put("pitch", pitch);
         return serialized;

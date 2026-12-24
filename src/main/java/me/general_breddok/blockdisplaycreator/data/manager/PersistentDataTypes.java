@@ -13,6 +13,7 @@ import me.general_breddok.blockdisplaycreator.rotation.DirectedVector;
 import me.general_breddok.blockdisplaycreator.rotation.EntityRotation;
 import me.general_breddok.blockdisplaycreator.sound.PlayableSound;
 import me.general_breddok.blockdisplaycreator.sound.SimplePlayableSound;
+import me.general_breddok.blockdisplaycreator.sound.Sounds;
 import me.general_breddok.blockdisplaycreator.util.ItemUtil;
 import org.bukkit.*;
 import org.bukkit.block.BlockFace;
@@ -42,13 +43,13 @@ public interface PersistentDataTypes {
     PersistentDataType<String, Sound> SOUND = PersistentDataTypeStore.newPersistentDataType(
             String.class,
             Sound.class,
-            (complex, context) -> complex.name(),
+            (complex, context) -> Sounds.name(complex),
             (primitive, context) -> {
-                try {
-                    return Sound.valueOf(primitive.toUpperCase());
-                } catch (IllegalArgumentException e) {
-                    throw new IllegalEnumNameException(primitive + " is not a Sound enum constant", null, primitive);
+                Sound sound = Sounds.byName(primitive);
+                if (sound == null) {
+                    throw new IllegalEnumNameException(primitive + " is not a sound", null, primitive);
                 }
+                return sound;
             }
     );
 
@@ -256,7 +257,7 @@ public interface PersistentDataTypes {
             PlayableSound.class,
             (complex, context) -> {
                 YamlConfiguration serialized = new YamlConfiguration();
-                serialized.set("sound-type", complex.getSoundType());
+                serialized.set("sound-type", Sounds.name(complex.getSoundType()));
                 serialized.set("volume", complex.getVolume());
                 serialized.set("pitch", complex.getPitch());
                 return serialized;
@@ -352,13 +353,13 @@ public interface PersistentDataTypes {
 
                 for (String enchantmentName : primitive.getKeys(false)) {
 
-                    Enchantment enchantment = Enchantment.getByKey(NamespacedKey.minecraft(enchantmentName.toLowerCase()));
+                    Enchantment enchantment = Registry.ENCHANTMENT.get(NamespacedKey.minecraft(enchantmentName.toLowerCase(Locale.ROOT)));
 
                     if (enchantment == null) {
                         continue;
                     }
 
-                    Integer level = primitive.getInt(primitive.getCurrentPath() + "." + enchantmentName, 1);
+                    Integer level = primitive.getInt(enchantmentName, 1);
 
                     result.put(enchantment, level);
                 }
