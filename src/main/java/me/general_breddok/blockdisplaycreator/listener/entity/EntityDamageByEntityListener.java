@@ -10,6 +10,7 @@ import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockPermission
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockService;
 import me.general_breddok.blockdisplaycreator.custom.block.option.CustomBlockBreakOption;
 import me.general_breddok.blockdisplaycreator.custom.block.option.CustomBlockOption;
+import me.general_breddok.blockdisplaycreator.data.yaml.Booleans;
 import me.general_breddok.blockdisplaycreator.file.config.loader.CustomBlockConfigurationFile;
 import me.general_breddok.blockdisplaycreator.file.config.value.BooleanConfigValue;
 import me.general_breddok.blockdisplaycreator.file.config.value.StringMessagesValue;
@@ -161,7 +162,7 @@ public class EntityDamageByEntityListener implements Listener {
         if (BlockDisplayCreator.getInstance().getCustomBlockService().getStorage() instanceof BDCCustomBlockConfigStorage storage
                 && storage.getCustomBlockRepository() != null) {
             CustomBlockConfigurationFile file = storage.getCustomBlockRepository().getFile(name);
-            return file == null || !Boolean.FALSE.equals(file.get("breakable"));
+            return file == null || Booleans.of(file.get("breakable"), true);
         }
         return true;
     }
@@ -174,7 +175,7 @@ public class EntityDamageByEntityListener implements Listener {
         if (BlockDisplayCreator.getInstance().getCustomBlockService().getStorage() instanceof BDCCustomBlockConfigStorage storage
                 && storage.getCustomBlockRepository() != null) {
             CustomBlockConfigurationFile file = storage.getCustomBlockRepository().getFile(name);
-            return file != null && Boolean.TRUE.equals(file.get("hit-clicks"));
+            return file != null && Booleans.of(file.get("hit-clicks"), false);
         }
         return false;
     }

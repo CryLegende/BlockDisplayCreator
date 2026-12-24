@@ -27,6 +27,15 @@ public abstract class CachedFile {
     }
 
     /**
+     * Constructs a new CachedFile instance without loading the file.
+     *
+     * @param path the path to the file, must not be null
+     */
+    protected CachedFile(@NotNull Path path) {
+        this.path = path;
+    }
+
+    /**
      * Saves the current state of the file.
      */
     public abstract void save();

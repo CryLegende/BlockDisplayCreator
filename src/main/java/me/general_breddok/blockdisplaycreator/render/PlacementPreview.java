@@ -11,6 +11,7 @@ import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockPermission
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockPlaceSettings;
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockService;
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockStageSettings;
+import me.general_breddok.blockdisplaycreator.data.yaml.Booleans;
 import me.general_breddok.blockdisplaycreator.file.config.value.BooleanConfigValue;
 import me.general_breddok.blockdisplaycreator.file.config.value.LongConfigValue;
 import me.general_breddok.blockdisplaycreator.permission.DefaultPermissions;
@@ -270,8 +271,7 @@ final class PlacementPreview implements Listener {
             return;
         }
         this.optionsAt = this.tick;
-        Object on = this.plugin.getYamlConfiguration().get("placement-preview.enabled");
-        this.enabled = on instanceof Boolean value ? value : on == null || Boolean.parseBoolean(String.valueOf(on).trim());
+        this.enabled = Booleans.of(this.plugin.getYamlConfiguration().get("placement-preview.enabled"), true);
         this.color = color("placement-preview.color", 0xFFFFFF);
         this.refusedColor = color("placement-preview.refused-color", 0xFF4040);
         Object glide = this.plugin.getYamlConfiguration().get("placement-preview.glide");

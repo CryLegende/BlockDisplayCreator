@@ -13,6 +13,7 @@ import me.general_breddok.blockdisplaycreator.util.CommandUtil;
 import me.general_breddok.blockdisplaycreator.util.ItemUtil;
 import me.general_breddok.blockdisplaycreator.world.WorldSelection;
 import org.bukkit.Bukkit;
+import org.bukkit.ChatColor;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
@@ -20,6 +21,7 @@ import org.bukkit.block.BlockFace;
 import org.bukkit.command.BlockCommandSender;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.command.TabExecutor;
 import org.bukkit.entity.*;
 import org.bukkit.inventory.ItemStack;
@@ -617,14 +619,12 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
                 }
 
                 if (arg2 == null) {
-                    plugin.reloadConfig();
-                    ChatUtil.sendMessage(sender, "&aConfig has been reloaded!");
+                    this.plugin.reload(problems -> {
+                        ChatUtil.sendMessage(sender, StringMessagesValue.COMMAND_RELOAD);
+                        tellProblems(sender, problems);
+                    });
                 } else {
-                    // the blocks of that name already shown, and the models shown for other plugins, take the new file
-                    me.general_breddok.blockdisplaycreator.render.DisplayRenderer renderer = this.plugin.getDisplayRenderer();
-                    String name = arg2;
-                    this.plugin.getCustomBlockService().getStorage().reload(name, renderer == null ? null : () -> renderer.reload(name));
-                    ChatUtil.sendMessage(sender, "&a%s block has been reloaded!", arg2);
+                    reloadBlock(sender, arg2);
                 }
             }
             default -> {
@@ -634,6 +634,47 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
 
 
         return true;
+    }
+
+    /**
+     * The lines of problems a sender is told at most: the console has them all.
+     */
+    private static final int PROBLEMS_TOLD = 8;
+
+    /**
+     * Reads the file of one custom block again: the blocks of that name already shown, and the models shown for other
+     * plugins, take it.
+     */
+    private void reloadBlock(CommandSender sender, String name) {
+        BDCCustomBlockConfigStorage storage = this.plugin.getCustomBlockStorage();
+        if (!storage.containsAbstractCustomBlock(name)) {
+            ChatUtil.sendMessage(sender, StringMessagesValue.COMMAND_BLOCK_NOT_EXISTS.replace("%customblock_name%", name));
+            return;
+        }
+        storage.read(name, read -> {
+            if (read.applied()) {
+                if (this.plugin.getDisplayRenderer() != null) {
+                    this.plugin.getDisplayRenderer().reload(name);
+                }
+                ChatUtil.sendMessage(sender, StringMessagesValue.COMMAND_RELOAD_BLOCK.replace("%customblock_name%", name));
+            }
+            tellProblems(sender, read.problems());
+        });
+    }
+
+    /**
+     * Tells whoever asked for a reload what is wrong in the files. The console has it already.
+     */
+    private static void tellProblems(CommandSender sender, List<String> problems) {
+        if (sender instanceof ConsoleCommandSender) {
+            return;
+        }
+        for (String problem : problems.subList(0, Math.min(PROBLEMS_TOLD, problems.size()))) {
+            sender.sendMessage(ChatColor.RED + problem);
+        }
+        if (problems.size() > PROBLEMS_TOLD) {
+            sender.sendMessage(ChatColor.RED + "... and " + (problems.size() - PROBLEMS_TOLD) + " more in the console");
+        }
     }
 
     private static final String PLACE_USAGE = "&6/bdc custom-block place <block> <x> <y> <z> [world] [face] [yaw] [options]";
@@ -1078,7 +1119,7 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
             ChatUtil.sendMessage(sender, "&cYou do not have the permission to import models.");
             return;
         }
-        java.util.regex.Matcher number = args.length < 3 ? null : java.util.regex.Pattern.compile("(\\d+)/?$").matcher(args[1]);
+        java.util.regex.Matcher number = args.length < 3 ? null : java.util.regex.Pattern.compile("(\\d{1,9})/?$").matcher(args[1]);
         if (number == null || !number.find()) {
             ChatUtil.sendMessage(sender, "&6/bdc import <number of the model on block-display.com> <name> [click|loop|place] [turn]");
             ChatUtil.sendMessage(sender, "&7The animation of the model, if it has one, plays on a right click (click), all the time (loop) or when the block is placed (place). By default click.");

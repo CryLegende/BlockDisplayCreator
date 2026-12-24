@@ -2,6 +2,7 @@ package me.general_breddok.blockdisplaycreator.render;
 
 import me.general_breddok.blockdisplaycreator.BlockDisplayCreator;
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlock;
+import me.general_breddok.blockdisplaycreator.data.yaml.Booleans;
 import me.general_breddok.blockdisplaycreator.listener.entity.EntityDamageByEntityListener;
 import me.general_breddok.blockdisplaycreator.permission.DefaultPermissions;
 import me.general_breddok.blockdisplaycreator.util.ItemUtil;
@@ -180,8 +181,7 @@ final class AdminAim implements Listener {
     }
 
     private boolean flag(String path, boolean fallback) {
-        Object value = this.plugin.getYamlConfiguration().get(path);
-        return value instanceof Boolean on ? on : value == null ? fallback : Boolean.parseBoolean(String.valueOf(value).trim());
+        return Booleans.of(this.plugin.getYamlConfiguration().get(path), fallback);
     }
 
     /**

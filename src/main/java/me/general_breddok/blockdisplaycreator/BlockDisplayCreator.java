@@ -16,11 +16,14 @@ import me.general_breddok.blockdisplaycreator.data.manager.PersistentDataTypeMan
 import me.general_breddok.blockdisplaycreator.data.manager.PersistentDataTypes;
 import me.general_breddok.blockdisplaycreator.data.manager.TypeTokens;
 import me.general_breddok.blockdisplaycreator.data.persistent.PersistentData;
+import me.general_breddok.blockdisplaycreator.data.yaml.SettingsCheck;
+import me.general_breddok.blockdisplaycreator.data.yaml.SettingsData;
 import me.general_breddok.blockdisplaycreator.data.yaml.YamlConfigFile;
 import me.general_breddok.blockdisplaycreator.data.yaml.YamlData;
 import me.general_breddok.blockdisplaycreator.file.config.value.BooleanConfigValue;
 import me.general_breddok.blockdisplaycreator.file.config.value.LongConfigValue;
 import me.general_breddok.blockdisplaycreator.file.config.value.StringMessagesValue;
+import me.general_breddok.blockdisplaycreator.file.exception.InvalidFileFormatException;
 import me.general_breddok.blockdisplaycreator.listener.block.BlockBreakListener;
 import me.general_breddok.blockdisplaycreator.listener.block.BlockDamageListener;
 import me.general_breddok.blockdisplaycreator.listener.block.BlockExplodeListener;
@@ -44,11 +47,21 @@ import me.general_breddok.blockdisplaycreator.util.ChatUtil;
 import me.general_breddok.blockdisplaycreator.version.BDCUpdateChecker;
 import me.general_breddok.blockdisplaycreator.version.VersionManager;
 import me.general_breddok.blockdisplaycreator.listener.world.DisplayRepairListener;
+import org.bukkit.configuration.file.FileConfiguration;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.configuration.serialization.ConfigurationSerialization;
 import org.bukkit.plugin.PluginManager;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.jetbrains.annotations.NotNull;
 
-import java.nio.file.Path;
+import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 /**
  * Main entry point of the BlockDisplayCreator plugin.
@@ -75,6 +88,10 @@ public final class BlockDisplayCreator extends JavaPlugin {
      * Provides operations with custom blocks.
      */
     CustomBlockService customBlockService;
+    /**
+     * The custom blocks read from the files of custom-blocks/.
+     */
+    BDCCustomBlockConfigStorage customBlockStorage;
 
     /**
      * Main configuration file (config.yml).
@@ -84,6 +101,12 @@ public final class BlockDisplayCreator extends JavaPlugin {
      * Messages configuration file (messages.yml).
      */
     YamlConfigFile messagesFile;
+    /**
+     * The options of config.yml and the messages that were read well, by path: one written as something else keeps its
+     * last good value.
+     */
+    final Map<String, Object> lastGoodOptions = new ConcurrentHashMap<>();
+    final Map<String, Object> lastGoodMessages = new ConcurrentHashMap<>();
 
     /**
      * Root command (/bdc or /blockdisplaycreator).
@@ -171,7 +194,8 @@ public final class BlockDisplayCreator extends JavaPlugin {
     public void onEnable() {
         instance = this;
 
-        this.customBlockService = new BDCCustomBlockService(new BDCCustomBlockConfigStorage(this));
+        this.customBlockStorage = new BDCCustomBlockConfigStorage(this);
+        this.customBlockService = new BDCCustomBlockService(this.customBlockStorage);
         this.servicesManager = new CustomBlockServiceManager();
         this.servicesManager.registerService(this.customBlockService);
 
@@ -194,27 +218,18 @@ public final class BlockDisplayCreator extends JavaPlugin {
 
         registerDataAdapters();
 
-        this.yamlConfiguration = new YamlConfigFile(
-                Path.of(getDataFolder().getPath(), "config.yml"),
-                true,
-                this.getResource("config.yml")
-        );
-        this.messagesFile = new YamlConfigFile(
-                Path.of(getDataFolder().getPath(), "messages.yml"),
-                true,
-                this.getResource("messages.yml")
-        );
-        new YamlConfigFile(
-                Path.of(getDataFolder().getPath(), "custom-blocks", "barrel.yml"),
-                true,
-                this.getResource("custom-blocks/barrel.yml")
-        );
+        this.yamlConfiguration = settingsFile("config.yml");
+        this.messagesFile = settingsFile("messages.yml");
+        // the example of a block's file; one that cannot be read is told with the files of the blocks
+        YamlConfigFile.withDefaults(getDataFolder().toPath().resolve("custom-blocks").resolve("barrel.yml"), getResource("custom-blocks/barrel.yml"), problem -> {
+        });
 
         // before the renderer: they share the file of the chunks holding custom blocks
         this.islandDecorations = new me.general_breddok.blockdisplaycreator.island.IslandDecorations(this);
         this.displayRenderer = DisplayRenderer.create(this);
 
-        reloadConfig();
+        applyFiles(new ArrayList<>(), problems -> {
+        });
         registerEvents();
         getServer().getPluginManager().registerEvents(this.islandDecorations, this);
         this.islandDecorations.start();
@@ -295,6 +310,15 @@ public final class BlockDisplayCreator extends JavaPlugin {
     }
 
     /**
+     * A settings file of the plugin's folder, created or completed from the one in the jar. One that is not valid YAML
+     * is left as it is: the options of the jar serve until it is corrected.
+     */
+    private YamlConfigFile settingsFile(String name) {
+        return YamlConfigFile.withDefaults(getDataFolder().toPath().resolve(name), getResource(name), problem -> getLogger().severe(name + ", " + problem
+                + ". The file is left as it is and the default options are used: correct it, then run /bdc reload"));
+    }
+
+    /**
      * Reloads all configuration files used by the plugin.
      * <p>
      * This includes the primary {@code config.yml}, the
@@ -302,24 +326,78 @@ public final class BlockDisplayCreator extends JavaPlugin {
      * It also re-initializes configuration-dependent values in memory.
      * </p>
      *
-     * @see #initializeConfigValues()
+     * @see #reload(Consumer)
      */
     @Override
     public void reloadConfig() {
-        this.yamlConfiguration.reload();
-        this.messagesFile.reload();
-        this.customBlockService.getStorage().reloadAll(() -> {
-            if (this.displayRenderer != null) {
-                this.displayRenderer.reload();
-            }
+        reload(problems -> {
         });
-        if (this.displayRepairListener != null) {
-            this.displayRepairListener.invalidate();
+    }
+
+    /**
+     * Reads {@code config.yml}, {@code messages.yml} and every file of a custom block again. A file that is not valid
+     * YAML changes nothing: what was read of it before is kept.
+     *
+     * @param onComplete run on the main thread once everything read is in use, with what is wrong in the files, one line
+     *                   each (already written in the console)
+     */
+    public void reload(@NotNull Consumer<List<String>> onComplete) {
+        List<String> problems = new ArrayList<>();
+        this.yamlConfiguration = readAgain(this.yamlConfiguration, "config.yml", problems);
+        this.messagesFile = readAgain(this.messagesFile, "messages.yml", problems);
+        applyFiles(problems, onComplete);
+    }
+
+    private YamlConfigFile readAgain(YamlConfigFile file, String name, List<String> problems) {
+        if (!file.exists()) {
+            return settingsFile(name);
         }
+        try {
+            file.reload();
+        } catch (InvalidFileFormatException | UncheckedIOException e) {
+            problems.add(name + ", " + e.getMessage() + ". What was read before is kept");
+        }
+        return file;
+    }
+
+    /**
+     * Puts to use what was read of config.yml and messages.yml, then reads the files of the custom blocks.
+     */
+    private void applyFiles(List<String> problems, Consumer<List<String>> onComplete) {
+        FileConfiguration options = provided("config.yml");
+        for (String problem : SettingsCheck.problems(this.yamlConfiguration, options)) {
+            problems.add("config.yml, " + problem + ": its last good value, or its default, is used");
+        }
+        for (String problem : SettingsCheck.unknownKeys(this.yamlConfiguration, options, "break-hits.kinds")) {
+            problems.add("config.yml, " + problem);
+        }
+        for (String problem : SettingsCheck.problems(this.messagesFile, provided("messages.yml"))) {
+            problems.add("messages.yml, " + problem + ": its last good text, or its default, is used");
+        }
+        problems.forEach(getLogger()::warning);
+
         this.initializeConfigValues();
         if (this.islandDecorations != null) {
             this.islandDecorations.reloadSettings();
         }
+
+        this.customBlockStorage.readAll(found -> {
+            if (this.displayRepairListener != null) {
+                this.displayRepairListener.invalidate();
+            }
+            if (this.displayRenderer != null) {
+                this.displayRenderer.reload();
+            }
+            problems.addAll(found);
+            onComplete.accept(problems);
+        });
+    }
+
+    /**
+     * A settings file as the jar has it.
+     */
+    private FileConfiguration provided(String name) {
+        return YamlConfiguration.loadConfiguration(new InputStreamReader(getResource(name), StandardCharsets.UTF_8));
     }
 
     /**
@@ -327,13 +405,14 @@ public final class BlockDisplayCreator extends JavaPlugin {
      * <p>
      * These values (boolean, long, and message strings) are exposed
      * via static fields, allowing global access to immutable
-     * configuration data throughout the plugin.
+     * configuration data throughout the plugin. An option written as
+     * something else than its kind keeps the value it had.
      * </p>
      */
     public void initializeConfigValues() {
-        new BooleanConfigValue().initialize(new YamlData<>(this.getYamlConfiguration(), TypeTokens.BOOLEAN));
-        new LongConfigValue().initialize(new YamlData<>(this.getYamlConfiguration(), TypeTokens.LONG));
-        new StringMessagesValue().initialize(new YamlData<>(this.getMessagesFile(), TypeTokens.STRING));
+        new BooleanConfigValue().initialize(new SettingsData<>(this.getYamlConfiguration(), TypeTokens.BOOLEAN, this.lastGoodOptions));
+        new LongConfigValue().initialize(new SettingsData<>(this.getYamlConfiguration(), TypeTokens.LONG, this.lastGoodOptions));
+        new StringMessagesValue().initialize(new SettingsData<>(this.getMessagesFile(), TypeTokens.STRING, this.lastGoodMessages));
     }
 
     /**

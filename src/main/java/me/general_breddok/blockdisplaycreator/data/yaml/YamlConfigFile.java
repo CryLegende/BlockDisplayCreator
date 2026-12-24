@@ -11,6 +11,7 @@ import org.bukkit.Location;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.configuration.Configuration;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.configuration.serialization.ConfigurationSerializable;
@@ -23,9 +24,13 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Represents a YAML configuration file that extends the functionality of a cached file
@@ -40,21 +45,44 @@ public class YamlConfigFile extends CachedFile implements ConfigurationSection {
     File configFile;
 
     /**
-     * Constructs a YamlConfigFile object and loads the configuration from the specified path.
-     * <p>
-     * If the file does not exist, it will be created if createNewFile is true.
-     * Additionally, if an InputStream is provided, the configuration will be loaded from it.
-     *
-     * @param path
-     * @param createNewFile whether to create a new file if it does not exist
-     * @param inputStream   an optional InputStream to load the configuration from
-     * @throws InvalidFileFormatException
+     * A file standing in for the one of a path that could not be read: the file itself is left as it is.
      */
-    public YamlConfigFile(@NotNull Path path, boolean createNewFile, @Nullable InputStream inputStream) throws InvalidFileFormatException {
-        super(path, createNewFile);
-        if (inputStream != null) {
-            loadFromStream(inputStream);
+    private YamlConfigFile(@NotNull Path path, @NotNull FileConfiguration standIn) {
+        super(path);
+        this.configFile = path.toFile();
+        this.config = standIn;
+    }
+
+    /**
+     * The settings file of a path, created or completed with what the defaults have and it lacks: the missing keys, and
+     * the comments of the keys. It is written again only when something of it changes.
+     * <p>
+     * A file that is not valid YAML is left as it is on the disk, and the defaults alone are used until it is corrected
+     * and read again.
+     *
+     * @param path     the path of the file
+     * @param defaults the content it is completed with
+     * @param problem  told why the file could not be read
+     */
+    @NotNull
+    public static YamlConfigFile withDefaults(@NotNull Path path, @NotNull InputStream defaults, @NotNull Consumer<String> problem) {
+        FileConfiguration provided;
+        try (InputStreamReader reader = new InputStreamReader(defaults, StandardCharsets.UTF_8)) {
+            provided = YamlConfiguration.loadConfiguration(reader);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not read the default content of " + path, e);
         }
+        YamlConfigFile file;
+        try {
+            file = new YamlConfigFile(path, true);
+        } catch (InvalidFileFormatException | UncheckedIOException e) {
+            problem.accept(e.getMessage());
+            return new YamlConfigFile(path, provided);
+        }
+        if (updateConfig(file.config, provided)) {
+            file.save();
+        }
+        return file;
     }
 
     /**
@@ -100,24 +128,31 @@ public class YamlConfigFile extends CachedFile implements ConfigurationSection {
      *
      * @param current  the current configuration to be updated
      * @param defaults the default configuration to copy values and comments from
+     * @return whether anything of the current configuration changed
      */
-    public static void updateConfig(FileConfiguration current, FileConfiguration defaults) {
-        Set<String> keys = defaults.getKeys(true);
-
-
-        for (String key : keys) {
+    public static boolean updateConfig(FileConfiguration current, FileConfiguration defaults) {
+        boolean changed = false;
+        for (String key : defaults.getKeys(true)) {
             if (!current.contains(key)) {
-                current.set(key, defaults.get(key));
+                if (defaults.isConfigurationSection(key)) {
+                    current.createSection(key);
+                } else {
+                    current.set(key, defaults.get(key));
+                }
+                changed = true;
             }
             List<String> comments = defaults.getComments(key);
-            if (!comments.isEmpty()) {
+            if (!comments.isEmpty() && !comments.equals(current.getComments(key))) {
                 current.setComments(key, comments);
+                changed = true;
             }
             List<String> inlineComments = defaults.getInlineComments(key);
-            if (!inlineComments.isEmpty()) {
-                current.set(key, inlineComments);
+            if (!inlineComments.isEmpty() && !inlineComments.equals(current.getInlineComments(key))) {
+                current.setInlineComments(key, inlineComments);
+                changed = true;
             }
         }
+        return changed;
     }
 
     /**
@@ -135,21 +170,60 @@ public class YamlConfigFile extends CachedFile implements ConfigurationSection {
     }
 
     /**
-     * Load the configuration from the file.
+     * Reads a YAML file.
+     *
+     * @throws InvalidFileFormatException when it is not valid YAML, its message telling the line
      */
-    private void loadConfiguration() {
-        config = YamlConfiguration.loadConfiguration(configFile);
+    @NotNull
+    static FileConfiguration read(@NotNull File file) {
+        YamlConfiguration read = new YamlConfiguration();
+        try {
+            read.load(file);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not read " + file, e);
+        } catch (InvalidConfigurationException | RuntimeException e) {
+            throw new InvalidFileFormatException(problem(String.valueOf(e.getMessage())), e);
+        }
+        // a text stays on one line of the file when it is written, however long
+        read.options().width(Integer.MAX_VALUE);
+        return read;
     }
+
+    /**
+     * What a YAML error says, on one line: "line 12: expected ',' or ']', but got :". The parser writes what it did not
+     * expect just before the last place it names.
+     */
+    @NotNull
+    static String problem(@NotNull String error) {
+        Matcher place = PLACE.matcher(error);
+        String line = null;
+        int before = -1;
+        while (place.find()) {
+            line = place.group(1);
+            before = place.start();
+        }
+        if (line == null) {
+            return error.strip().replaceAll("\\s*\\R\\s*", " ");
+        }
+        String said = error.substring(0, before).strip();
+        return "line " + line + ": " + said.substring(said.lastIndexOf('\n') + 1).strip();
+    }
+
+    private static final Pattern PLACE = Pattern.compile("(?m)^\\s*in '[^']*', line (\\d+), column \\d+:?");
 
     /**
      * {@inheritDoc}
      */
     @Override
     public void save() {
+        Path written = this.configFile.toPath();
+        Path temporary = written.resolveSibling(this.configFile.getName() + ".tmp");
         try {
-            config.save(configFile);
+            // written aside first: the server stopping in the middle leaves the file whole
+            Files.writeString(temporary, this.config.saveToString(), StandardCharsets.UTF_8);
+            Files.move(temporary, written, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
-            throw new UncheckedIOException("Could not save " + config.getName() + " to " + configFile, e);
+            throw new UncheckedIOException("Could not save " + this.configFile, e);
         }
     }
 
@@ -173,16 +247,19 @@ public class YamlConfigFile extends CachedFile implements ConfigurationSection {
                     throw new UncheckedIOException(e);
                 }
             } else {
-                throw new IllegalArgumentException("Configuration file does not exist: " + configFile.getAbsolutePath());
+                throw new IllegalArgumentException("Configuration file does not exist: " + file.getAbsolutePath());
             }
         }
 
+        FileConfiguration read = read(file);
         this.configFile = file;
-        loadConfiguration();
+        this.config = read;
     }
 
     /**
-     * {@inheritDoc}
+     * Reads the file again. When it is not valid YAML, what was read before is kept.
+     *
+     * @throws InvalidFileFormatException when it is not valid YAML, its message telling the line
      */
     @Override
     public void reload() {
@@ -195,23 +272,6 @@ public class YamlConfigFile extends CachedFile implements ConfigurationSection {
     @Override
     public void reload(boolean loadNew) {
         this.load(this.path, loadNew);
-    }
-
-    /**
-     * Load configuration from an InputStream.
-     * This method reads the YAML configuration from the provided InputStream,
-     * updates the current configuration with the loaded values, and saves the changes.
-     *
-     * @param inputStream the InputStream to read the YAML configuration from
-     */
-    public void loadFromStream(@NotNull InputStream inputStream) {
-        try (InputStreamReader reader = new InputStreamReader(inputStream, StandardCharsets.UTF_8)) {
-            FileConfiguration loadedConfig = YamlConfiguration.loadConfiguration(reader);
-            updateConfig(this.config, loadedConfig);
-            this.save();
-        } catch (IOException e) {
-            throw new RuntimeException("Failed to load YAML configuration from InputStream", e);
-        }
     }
 
     /**

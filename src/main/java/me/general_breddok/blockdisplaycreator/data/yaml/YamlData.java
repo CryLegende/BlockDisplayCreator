@@ -15,6 +15,7 @@ import org.bukkit.Color;
 import org.bukkit.FireworkEffect;
 import org.bukkit.Location;
 import org.bukkit.attribute.AttributeModifier;
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
@@ -199,13 +200,24 @@ public class YamlData<C> extends BukkitData<YamlConfigFile, C, String> {
             return null;
         }
 
-        if (!(result instanceof String)) {
+        if (result instanceof String text) {
+            // written between quotes, or in French
+            if ((Class<?>) primitiveType == Boolean.class) {
+                result = Objects.requireNonNullElse(Booleans.of(text), result);
+            } else if (NumberUtil.isNumberClass(primitiveType)) {
+                try {
+                    result = NumberUtil.convertToType(NumberUtil.parseNumber(text), (Class<? extends Number>) (Class<?>) primitiveType);
+                } catch (NumberFormatException ignored) {
+                    // told below
+                }
+            }
+        } else {
             if (result instanceof Number number) {
                 if (NumberUtil.isNumberClass(primitiveType)) {
                     result = NumberUtil.convertToType(number, (Class<? extends Number>) (Class<?>) primitiveType);
                 }
             }
-            if (primitiveType.equals(String.class)) {
+            if (primitiveType.equals(String.class) && !(result instanceof ConfigurationSection)) {
                 result = String.valueOf(result);
             }
         }

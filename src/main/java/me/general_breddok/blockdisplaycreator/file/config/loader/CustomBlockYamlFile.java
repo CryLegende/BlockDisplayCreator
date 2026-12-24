@@ -1,5 +1,6 @@
 package me.general_breddok.blockdisplaycreator.file.config.loader;
 
+import com.google.common.reflect.TypeToken;
 import lombok.Getter;
 import lombok.experimental.UtilityClass;
 import me.general_breddok.blockdisplaycreator.BlockDisplayCreator;
@@ -16,11 +17,13 @@ import me.general_breddok.blockdisplaycreator.data.exception.ConfigurationDataTy
 import me.general_breddok.blockdisplaycreator.data.exception.IllegalEnumNameException;
 import me.general_breddok.blockdisplaycreator.data.locator.ConfigLocator;
 import me.general_breddok.blockdisplaycreator.data.manager.TypeTokens;
+import me.general_breddok.blockdisplaycreator.data.yaml.Booleans;
 import me.general_breddok.blockdisplaycreator.data.yaml.YamlConfigFile;
 import me.general_breddok.blockdisplaycreator.data.yaml.YamlData;
 import me.general_breddok.blockdisplaycreator.entity.GroupSummoner;
 import me.general_breddok.blockdisplaycreator.entity.interaction.InteractionSummoner;
 import me.general_breddok.blockdisplaycreator.entity.living.ShulkerSummoner;
+import me.general_breddok.blockdisplaycreator.file.config.FileProblems;
 import me.general_breddok.blockdisplaycreator.file.exception.CustomBlockLoadException;
 import me.general_breddok.blockdisplaycreator.nbt.entity.NbtEntity;
 import me.general_breddok.blockdisplaycreator.nbt.entity.display.NbtDisplay;
@@ -54,13 +57,30 @@ import java.util.*;
 
 @Getter
 public class CustomBlockYamlFile implements CustomBlockConfigurationFile {
+    /**
+     * The keys a file may have, at its root and under display. Another one does nothing, which is told when the file is
+     * read.
+     */
+    private static final Set<String> KEYS = Set.of("display", "central-material", "sides-count", "save-system", "scale", "item", "interactions",
+            "collisions", "sound", "permission", "stage-settings", "breakable", "hit-clicks", "hover-name", "break-hits", "hit-sound", "break-particle",
+            "animations", "look-at", "root-motion", "spin");
+    private static final Set<String> DISPLAY_KEYS = Set.of("spawn-command", "spawn-command-1_19_4", "spawn-command-1_20-1_20_4", "use-placeholder",
+            "glowing", "glow-color-override", "view-range", "view-distance", "view-above", "view-below", "visible-if", "translation", "billboard",
+            "brightness", "shadow-radius", "shadow-strength");
+
     private final YamlConfigFile file;
+    /**
+     * What does nothing in the file, or was left aside for being of another kind, one line each.
+     */
+    private final List<String> warnings = new ArrayList<>();
 
     public CustomBlockYamlFile(@NotNull YamlConfigFile file) {
         this.file = file;
     }
 
     public AbstractCustomBlock getAbstractCustomBlock() {
+        this.warnings.clear();
+        checkKeys();
         if (this.getName().contains(" ")) {
             throw new CustomBlockLoadException("&cUnable to load block &6%s&r&c, file name must not contain spaces!", getName());
         }
@@ -84,6 +104,48 @@ public class CustomBlockYamlFile implements CustomBlockConfigurationFile {
         }
 
         return new BDCAbstractCustomBlock(this.getName(), BDCCustomBlockService.class.getName(), displaySummoner, configuredInteractions, configuredCollisions, item, centralMaterial, sidesCount, permissions, customBlockSoundGroup, customBlockStageSettings, getSaveSystem());
+    }
+
+    private void checkKeys() {
+        for (String key : this.file.getKeys(false)) {
+            if (!KEYS.contains(key)) {
+                this.warnings.add(key + ": this key does nothing here" + (DISPLAY_KEYS.contains(key) ? ", it goes under display" : ""));
+            }
+        }
+        ConfigurationSection display = this.file.getConfigurationSection(ParameterLocators.Display.DISPLAY_PATH);
+        if (display != null) {
+            for (String key : display.getKeys(false)) {
+                if (!DISPLAY_KEYS.contains(key)) {
+                    this.warnings.add("display." + key + ": this key does nothing here" + (KEYS.contains(key) ? ", it goes at the root of the file" : ""));
+                }
+            }
+        }
+        for (String key : List.of("breakable", "hit-clicks")) {
+            Object value = this.file.get(key);
+            if (value != null && Booleans.of(value) == null) {
+                this.warnings.add(FileProblems.wrongKind(key, value, FileProblems.kind(Boolean.class)) + ", left aside");
+            }
+        }
+        for (String key : List.of(ParameterLocators.INTERACTION_PATH, ParameterLocators.COLLISION_PATH, "animations")) {
+            Object value = this.file.get(key);
+            if (value != null && !(value instanceof ConfigurationSection)) {
+                this.warnings.add(FileProblems.wrongKind(key, value, FileProblems.kind(ConfigurationSection.class)) + ", left aside");
+            }
+        }
+    }
+
+    /**
+     * A value of the file, or another one when it is missing, or of another kind: that is then told.
+     */
+    private <C> C value(TypeToken<C> type, String path, C otherwise) {
+        try {
+            return new YamlData<>(this.file, type).get(path, otherwise);
+        } catch (ConfigurationDataTypeMismatchException e) {
+            this.warnings.add(FileProblems.of(e) + ", left aside");
+        } catch (IllegalEnumNameException e) {
+            this.warnings.add(path + ": \"" + e.getInvalidName() + "\" is not a known value, left aside");
+        }
+        return otherwise;
     }
 
     @Override
@@ -163,9 +225,6 @@ public class CustomBlockYamlFile implements CustomBlockConfigurationFile {
         List<ConfiguredInteraction> configuredInteractions = new ArrayList<>();
         float scale = modelScale();
 
-        YamlData<Float> floatYamlData = new YamlData<>(file, TypeTokens.FLOAT);
-        YamlData<Vector> vectorYamlData = new YamlData<>(file, TypeTokens.VECTOR);
-
         ConfigurationSection interactionSection = file.getConfigurationSection(ParameterLocators.INTERACTION_PATH);
 
         if (interactionSection == null) {
@@ -182,28 +241,9 @@ public class CustomBlockYamlFile implements CustomBlockConfigurationFile {
 
             removeRightSection(interactionPath);
 
-            float height;
-            float width;
-            Vector offset;
-
-            try {
-                height = floatYamlData.get(interactionPath + ".height", 1.001f);
-            } catch (ConfigurationDataTypeMismatchException e) {
-                height = 1.001f;
-            }
-
-
-            try {
-                width = floatYamlData.get(interactionPath + ".width", 1.001f);
-            } catch (ConfigurationDataTypeMismatchException e) {
-                width = 1.001f;
-            }
-
-            try {
-                offset = vectorYamlData.get(interactionPath + ".offset", null);
-            } catch (ConfigurationDataTypeMismatchException e) {
-                offset = null;
-            }
+            float height = value(TypeTokens.FLOAT, interactionPath + ".height", 1.001f);
+            float width = value(TypeTokens.FLOAT, interactionPath + ".width", 1.001f);
+            Vector offset = value(TypeTokens.VECTOR, interactionPath + ".offset", null);
 
             if (scale != 1) {
                 width *= scale;
@@ -245,53 +285,17 @@ public class CustomBlockYamlFile implements CustomBlockConfigurationFile {
 
         Set<String> collisionNames = collisionSection.getValues(false).keySet();
 
-        YamlData<Double> doubleYamlData = new YamlData<>(file, TypeTokens.DOUBLE);
-        YamlData<Vector> vectorYamlData = new YamlData<>(file, TypeTokens.VECTOR);
-        YamlData<Boolean> booleanYamlData = new YamlData<>(file, TypeTokens.BOOLEAN);
-        YamlData<DyeColor> colorYamlData = new YamlData<>(file, TypeTokens.DYE_COLOR);
-
         for (String collisionIdentifier : collisionNames) {
             String collisionPath = ParameterLocators.COLLISION_PATH + "." + collisionIdentifier;
 
             if (!file.isConfigurationSection(collisionPath))
                 continue;
 
-            double size;
-            Vector offset;
-            boolean invisible;
-            DyeColor color;
-            boolean disableBelow1_20_5;
-
-            try {
-                size = doubleYamlData.get(collisionPath + ".size", 0d);
-            } catch (ConfigurationDataTypeMismatchException e) {
-                size = 0;
-            }
-
-            try {
-                offset = vectorYamlData.get(collisionPath + ".offset", null);
-            } catch (ConfigurationDataTypeMismatchException e) {
-                offset = null;
-            }
-
-            try {
-                invisible = booleanYamlData.get(collisionPath + ".invisible", true);
-            } catch (ConfigurationDataTypeMismatchException e) {
-                invisible = false;
-            }
-
-            try {
-                color = colorYamlData.get(collisionPath + ".color");
-            } catch (ConfigurationDataTypeMismatchException | IllegalEnumNameException e) {
-                color = null;
-            }
-
-
-            try {
-                disableBelow1_20_5 = booleanYamlData.get(collisionPath + ".disable-below-1_20_5", false);
-            } catch (ConfigurationDataTypeMismatchException e) {
-                disableBelow1_20_5 = false;
-            }
+            double size = value(TypeTokens.DOUBLE, collisionPath + ".size", 0d);
+            Vector offset = value(TypeTokens.VECTOR, collisionPath + ".offset", null);
+            boolean invisible = value(TypeTokens.BOOLEAN, collisionPath + ".invisible", true);
+            DyeColor color = value(TypeTokens.DYE_COLOR, collisionPath + ".color", null);
+            boolean disableBelow1_20_5 = value(TypeTokens.BOOLEAN, collisionPath + ".disable-below-1_20_5", false);
 
             if (scale != 1) {
                 size *= scale;
@@ -340,8 +344,7 @@ public class CustomBlockYamlFile implements CustomBlockConfigurationFile {
 
         long millis = parseDuration(raw.toString());
         if (millis < 0) {
-            BlockDisplayCreator.getInstance().getLogger().warning("Block " + getName() + ": cooldown '" + raw + "' at " + path
-                    + " is not a duration (examples: 24h, 30m, 90s, 500ms), no cooldown applied");
+            this.warnings.add(path + ".cooldown: \"" + raw + "\" is not a duration (examples: 24h, 30m, 90s, 500ms), no cooldown applied");
             return 0;
         }
         return millis;
@@ -566,7 +569,7 @@ public class CustomBlockYamlFile implements CustomBlockConfigurationFile {
             }
 
             if (shadowStrength != null) {
-                nbtDisplay.setShadowStrength(shadowRadius);
+                nbtDisplay.setShadowStrength(shadowStrength);
                 nbtPassengers.forEach(passenger -> passenger.setShadowStrength(shadowStrength));
                 changed = true;
             }
@@ -737,15 +740,9 @@ public class CustomBlockYamlFile implements CustomBlockConfigurationFile {
                 .setServiceClass(BDCCustomBlockService.class.getName());
 
         String name = this.file.get(ParameterLocators.Item.NAME, getName());
-        Map<Enchantment, Integer> enchantments = Map.of();
+        Map<Enchantment, Integer> enchantments = value(TypeTokens.ENCHANT_MAP, ParameterLocators.Item.ENCHANTMENTS.getPath(), null);
         List<String> lore = this.file.get(ParameterLocators.Item.LORE);
         List<ItemFlag> itemFlags = this.file.get(ParameterLocators.Item.ITEM_FLAGS);
-
-        try {
-            enchantments = this.file.get(ParameterLocators.Item.ENCHANTMENTS);
-        } catch (ConfigurationDataTypeMismatchException ignore) {
-        }
-
 
         OperationUtil.doIfNotNull(name, displayName -> itemMeta.setDisplayName(ChatUtil.color(displayName)));
         OperationUtil.doIfNotNull(lore, itemLore -> itemMeta.setLore(itemLore.stream().map(ChatUtil::color).toList()));
@@ -792,13 +789,7 @@ public class CustomBlockYamlFile implements CustomBlockConfigurationFile {
     }
 
     public short getSidesCount() {
-        short sidesCount;
-
-        try {
-            sidesCount = file.get(ParameterLocators.SIDES_COUNT, (short) 360);
-        } catch (ConfigurationDataTypeMismatchException e) {
-            sidesCount = 360;
-        }
+        short sidesCount = value(TypeTokens.SHORT, ParameterLocators.SIDES_COUNT.getPath(), (short) 360);
 
         if (sidesCount < 1 || sidesCount > 360) {
             sidesCount = 360;
