@@ -831,6 +831,11 @@ public class CustomBlockYamlFile implements CustomBlockConfigurationFile {
         this.file.reload();
     }
 
+    @Override
+    public String getFingerprint() {
+        return this.file.getFingerprint();
+    }
+
     public String getPath() {
         return file.getPath().toString();
     }

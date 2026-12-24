@@ -10,6 +10,7 @@ import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockKey;
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockRotation;
 import me.general_breddok.blockdisplaycreator.data.manager.PersistentDataTypes;
 import me.general_breddok.blockdisplaycreator.file.config.value.BooleanConfigValue;
+import me.general_breddok.blockdisplaycreator.file.config.value.LongConfigValue;
 import me.general_breddok.blockdisplaycreator.island.IslandDecorations;
 import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
@@ -39,18 +40,22 @@ import org.jetbrains.annotations.Nullable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.Predicate;
 import java.util.logging.Level;
 
 /**
@@ -140,6 +145,15 @@ public final class DisplayRenderer implements Listener {
     private final Map<UUID, Map<Long, List<PlacedDisplay>>> index = new ConcurrentHashMap<>();
     private final Map<UUID, Viewer> viewers = new HashMap<>();
     private final Map<String, DisplayModel> models = new HashMap<>();
+    /**
+     * For each of them, what its file held when it was read, and the options it was read with.
+     */
+    private final Map<String, String> modelPrints = new HashMap<>();
+    /**
+     * The custom blocks placed somewhere whose model is still to read: one from time to time while there is nothing else
+     * to do, so that a player who comes to an island does not wait for it.
+     */
+    private final Deque<String> toRead = new ArrayDeque<>();
     /**
      * What {@link AnimationOptimizer} keeps of each animation, by block and animation: the fingerprint of the
      * animation it was worked out for, a tab, then the frames kept. Saved in {@link #OPTIMISED_FILE}.
@@ -1583,12 +1597,12 @@ public final class DisplayRenderer implements Listener {
     }
 
     /**
-     * Gives the models shown for other plugins their file again after a reload, of every file or of one: a model
-     * whose file is gone or draws nothing any more is let go.
+     * Gives the models shown for other plugins their file again after a reload: a model whose file is gone or draws nothing
+     * any more is let go.
      *
-     * @param name the file read again, null for all of them
+     * @param changed whether the file of a name is another than the one its models were read from
      */
-    private void reloadModels(@Nullable String name) {
+    private void reloadModels(Predicate<String> changed) {
         if (this.preview != null) {
             // the previews held are shown again with the new files
             this.preview.reloaded();
@@ -1598,7 +1612,7 @@ public final class DisplayRenderer implements Listener {
                 List<PlacedDisplay> list = lists.next();
                 for (Iterator<PlacedDisplay> iterator = list.iterator(); iterator.hasNext(); ) {
                     PlacedDisplay placed = iterator.next();
-                    if (name != null && !placed.modelName.equals(name)) {
+                    if (!changed.test(placed.modelName)) {
                         continue;
                     }
                     hide(placed);
@@ -2233,31 +2247,28 @@ public final class DisplayRenderer implements Listener {
         if (this.plugin.getDisplayRepairListener() != null) {
             this.plugin.getDisplayRepairListener().nameLoadedClickBoxes(null);
         }
-        this.models.clear();
+        // a model whose file says what it said stays, and its blocks with it: they are not even sent again
+        boolean active = isActive();
+        this.models.keySet().removeIf(name -> !active || !Objects.equals(print(name), this.modelPrints.get(name)));
+        this.modelPrints.keySet().retainAll(this.models.keySet());
         this.unavailableModels.clear();
         this.reportedModels.clear();
         this.retryChunks.clear();
         this.ranges.clear();
         this.farthest = 0;
         this.anyConditional = false;
+        this.models.values().forEach(this::counted);
         this.reportedConditions.clear();
         warnWithoutPlaceholders();
-        this.playing.clear();
-        // the blocks are read again and get new entity ids: what was played for players is dropped
-        for (List<PrivatePlay> plays : this.privatePlays.values()) {
-            plays.forEach(play -> {
-                play.placed.privateFor.clear();
-                play.placed.privateStamp++;
-            });
-        }
-        this.privatePlays.clear();
-        // the blocks are sent again whole
-        this.comingBack.clear();
+        Set<String> kept = Set.copyOf(this.models.keySet());
 
-        if (!isActive()) {
+        if (!active) {
             // every block shown through packets is read again, and given real entities
             for (Map<Long, List<PlacedDisplay>> chunks : this.index.values()) {
-                chunks.values().forEach(list -> list.forEach(this::hide));
+                chunks.values().forEach(list -> list.forEach(placed -> {
+                    hide(placed);
+                    this.playing.remove(placed);
+                }));
             }
             this.index.clear();
         }
@@ -2266,7 +2277,15 @@ public final class DisplayRenderer implements Listener {
                 List<PlacedDisplay> list = lists.next();
                 for (Iterator<PlacedDisplay> iterator = list.iterator(); iterator.hasNext(); ) {
                     PlacedDisplay placed = iterator.next();
+                    if (placed.settings != null) {
+                        this.farthest = Math.max(this.farthest, placed.settings.viewDistance);
+                    }
+                    if (kept.contains(placed.modelName)) {
+                        continue;
+                    }
+                    // read again and given new entity ids: what was played for players on it is dropped
                     hide(placed);
+                    this.playing.remove(placed);
                     DisplayModel model = model(placed.modelName, placed.world, placed.chunkX(), placed.chunkZ());
                     if (model == null) {
                         iterator.remove();
@@ -2285,11 +2304,54 @@ public final class DisplayRenderer implements Listener {
             }
         }
         // the models shown for other plugins take their new file, or go when it no longer draws anything
-        reloadModels(null);
+        reloadModels(name -> !kept.contains(name));
         // blocks whose file was missing, and blocks to convert
         for (World world : Bukkit.getWorlds()) {
             for (Chunk chunk : world.getLoadedChunks()) {
                 queue(chunk);
+            }
+        }
+        this.toRead.clear();
+        if (active && this.plugin.getIslandDecorations() != null) {
+            this.toRead.addAll(this.plugin.getIslandDecorations().placedNames());
+        }
+    }
+
+    /**
+     * What the file of a custom block holds, and the options its model is read with: a model read with the same is the
+     * same. Null when it cannot be told.
+     */
+    @Nullable
+    private String print(String name) {
+        CustomBlockConfigurationFile file = file(name);
+        String content = file == null ? null : file.getFingerprint();
+        return content == null ? null : content + ' ' + BooleanConfigValue.ANIMATION_OPTIMISATION + ' ' + BooleanConfigValue.ANIMATION_EASING
+                + ' ' + BooleanConfigValue.ANIMATION_FRAME_DELTAS + ' ' + BooleanConfigValue.LOOP_DISTANCE_FREEZE + ' ' + LongConfigValue.ANIMATION_PARTICLES_MAX;
+    }
+
+    /**
+     * Players moving look as far for blocks as a model is seen, and for those they may see only at times.
+     */
+    private void counted(DisplayModel model) {
+        this.farthest = Math.max(this.farthest, model.viewDistance);
+        this.anyConditional |= model.conditional();
+    }
+
+    /**
+     * Ticks between two models read ahead.
+     */
+    private static final int READ_AHEAD_PERIOD = 4;
+
+    private void readAhead() {
+        if (this.toRead.isEmpty() || this.tick % READ_AHEAD_PERIOD != 0 || !isActive()) {
+            return;
+        }
+        Chunk chunk = someLoadedChunk();
+        while (chunk != null && !this.toRead.isEmpty()) {
+            String name = this.toRead.poll();
+            if (!this.models.containsKey(name) && !this.unavailableModels.containsKey(name) && definition(name) != null) {
+                model(name, chunk.getWorld(), chunk.getX(), chunk.getZ());
+                return;
             }
         }
     }
@@ -2313,6 +2375,7 @@ public final class DisplayRenderer implements Listener {
             this.plugin.getDisplayRepairListener().nameLoadedClickBoxes(name);
         }
         this.models.remove(name);
+        this.modelPrints.remove(name);
         this.unavailableModels.remove(name);
         this.reportedModels.remove(name);
         if (!isActive()) {
@@ -2346,7 +2409,7 @@ public final class DisplayRenderer implements Listener {
                 }
             }
         }
-        reloadModels(name);
+        reloadModels(name::equals);
     }
 
     /**
@@ -2568,6 +2631,9 @@ public final class DisplayRenderer implements Listener {
             if (System.nanoTime() > deadline) {
                 break;
             }
+        }
+        if (this.tasks.isEmpty()) {
+            readAhead();
         }
 
         this.tick++;
@@ -2900,11 +2966,12 @@ public final class DisplayRenderer implements Listener {
         this.unavailableModels.remove(name);
         model = lightened(name, model);
         this.models.put(name, model);
-        // players moving look that much further for blocks; the blocks of this model are shown as they are added
-        this.farthest = Math.max(this.farthest, model.viewDistance);
-        if (model.conditional()) {
-            this.anyConditional = true;
+        String print = print(name);
+        if (print != null) {
+            this.modelPrints.put(name, print);
         }
+        // the blocks of this model are shown as they are added
+        counted(model);
         return model;
     }
 

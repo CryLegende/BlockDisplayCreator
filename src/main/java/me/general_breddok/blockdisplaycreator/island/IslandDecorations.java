@@ -212,6 +212,15 @@ public final class IslandDecorations implements Listener {
 
     // ---------- Tallies ----------
 
+    /**
+     * The names of the custom blocks placed somewhere on the server, loaded or not, as far as its chunks were counted.
+     */
+    public Set<String> placedNames() {
+        Set<String> names = new HashSet<>();
+        this.worlds.values().forEach(buckets -> buckets.values().forEach(tallies -> tallies.values().forEach(tally -> names.addAll(tally.names()))));
+        return names;
+    }
+
     private static long key(int x, int z) {
         return ((long) x << 32) | (z & 0xFFFFFFFFL);
     }

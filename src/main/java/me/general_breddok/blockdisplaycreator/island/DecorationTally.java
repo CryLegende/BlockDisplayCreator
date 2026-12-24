@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Predicate;
 
@@ -98,6 +99,13 @@ public final class DecorationTally {
             total += count;
         }
         return total;
+    }
+
+    /**
+     * The names counted.
+     */
+    public Set<String> names() {
+        return this.counts.keySet();
     }
 
     public int count(String name) {

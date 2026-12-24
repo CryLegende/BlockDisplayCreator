@@ -25,6 +25,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -43,6 +46,10 @@ import java.util.regex.Pattern;
 public class YamlConfigFile extends CachedFile implements ConfigurationSection {
     FileConfiguration config;
     File configFile;
+    /**
+     * What the file held when it was last read, null once it was changed from the code.
+     */
+    String fingerprint;
 
     /**
      * A file standing in for the one of a path that could not be read: the file itself is left as it is.
@@ -160,6 +167,7 @@ public class YamlConfigFile extends CachedFile implements ConfigurationSection {
      */
     @Override
     public void set(@NotNull String path, @Nullable Object value) {
+        this.fingerprint = null;
         if (value == null) {
             config.set(path, null);
         } else if (value instanceof Map<?, ?> map) {
@@ -170,21 +178,37 @@ public class YamlConfigFile extends CachedFile implements ConfigurationSection {
     }
 
     /**
-     * Reads a YAML file.
+     * Reads the content of a YAML file.
      *
      * @throws InvalidFileFormatException when it is not valid YAML, its message telling the line
      */
     @NotNull
-    static FileConfiguration read(@NotNull File file) {
+    private static FileConfiguration read(byte @NotNull [] content) {
         YamlConfiguration read = new YamlConfiguration();
         try {
-            read.load(file);
-        } catch (IOException e) {
-            throw new UncheckedIOException("Could not read " + file, e);
-        } catch (InvalidConfigurationException | RuntimeException e) {
+            read.load(new InputStreamReader(new ByteArrayInputStream(content), StandardCharsets.UTF_8));
+        } catch (IOException | InvalidConfigurationException | RuntimeException e) {
             throw new InvalidFileFormatException(problem(String.valueOf(e.getMessage())), e);
         }
         return withoutNodes(read);
+    }
+
+    @NotNull
+    private static String fingerprint(byte @NotNull [] content) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(content));
+        } catch (NoSuchAlgorithmException e) {
+            // every Java has it
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * The same text for the same content of the file, null when it was changed from the code since it was read.
+     */
+    @Nullable
+    public String getFingerprint() {
+        return this.fingerprint;
     }
 
     /**
@@ -276,9 +300,16 @@ public class YamlConfigFile extends CachedFile implements ConfigurationSection {
             }
         }
 
-        FileConfiguration read = read(file);
+        byte[] content;
+        try {
+            content = Files.readAllBytes(path);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not read " + file, e);
+        }
+        FileConfiguration read = read(content);
         this.configFile = file;
         this.config = read;
+        this.fingerprint = fingerprint(content);
     }
 
     /**
