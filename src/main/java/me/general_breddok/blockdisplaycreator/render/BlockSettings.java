@@ -15,11 +15,11 @@ import org.bukkit.persistence.PersistentDataType;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * What an administrator set on one placed custom block, on top of its file: the other blocks of the same file keep
@@ -40,7 +40,7 @@ public final class BlockSettings {
     /**
      * The last click of each player on each block with a short cooldown, kept in memory only.
      */
-    private static final Map<String, Map<UUID, Long>> LAST_CLICKS = new HashMap<>();
+    private static final Map<String, Map<UUID, Long>> LAST_CLICKS = new ConcurrentHashMap<>();
 
     /**
      * Commands run by a click on the block, with {@code %player%}, PlaceholderAPI and the block's placeholders.
@@ -321,7 +321,7 @@ public final class BlockSettings {
             data.set(key, PersistentDataType.LONG, now);
             return true;
         }
-        Map<UUID, Long> clicks = LAST_CLICKS.computeIfAbsent(id, k -> new HashMap<>());
+        Map<UUID, Long> clicks = LAST_CLICKS.computeIfAbsent(id, k -> new ConcurrentHashMap<>());
         Long last = clicks.get(player.getUniqueId());
         if (last != null && now - last < this.cooldown) {
             return false;

@@ -1886,7 +1886,7 @@ final class Gizmo {
     }
 
     /**
-     * Takes the tool away from its player's client; a part still held is dropped where it is.
+     * Takes the tool away from its player's client; a part still held is dropped where it is, if it may stay there.
      */
     void close() {
         if (this.shown == 0) {
@@ -1898,6 +1898,11 @@ final class Gizmo {
             if (this.boxMode) {
                 saveBox();
             } else {
+                if (!mayStay()) {
+                    // out of what the player may touch: it goes back, as when he drops it there
+                    double[] back = this.shiftStart;
+                    this.renderer.shift(this.target, back[0], back[1], back[2], back[3], back[4], back[5]);
+                }
                 this.renderer.commitShift(this.target);
             }
         }

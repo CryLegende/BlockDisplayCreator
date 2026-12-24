@@ -5,13 +5,13 @@ import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.experimental.FieldDefaults;
 
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 @EqualsAndHashCode
 @FieldDefaults(level = AccessLevel.PRIVATE, makeFinal = true)
 public class Cooldown<K> {
-    Map<K, Long> timestamps = new HashMap<>();
+    Map<K, Long> timestamps = new ConcurrentHashMap<>();
     @Getter
     long cooldownValue;
     @Getter
@@ -35,16 +35,17 @@ public class Cooldown<K> {
     }
 
 
+    /**
+     * Whether the time since the last one that passed is over; this one then becomes the last.
+     */
     public boolean check(K key) {
         long currentTime = getCurrentTimeUnit();
-        Long lastTime = this.timestamps.get(key);
-
-        if (!timestamps.containsKey(key) || currentTime - lastTime > cooldownValue) {
-            this.timestamps.put(key, currentTime);
-            return true;
-        }
-
-        return false;
+        boolean[] passes = new boolean[1];
+        this.timestamps.compute(key, (who, last) -> {
+            passes[0] = last == null || currentTime - last > this.cooldownValue;
+            return passes[0] ? Long.valueOf(currentTime) : last;
+        });
+        return passes[0];
     }
 
     public long remaining(K key) {

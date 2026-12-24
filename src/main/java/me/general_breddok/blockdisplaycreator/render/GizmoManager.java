@@ -36,9 +36,9 @@ import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
 /**
@@ -68,13 +68,13 @@ public final class GizmoManager implements Listener {
     private final BlockDisplayCreator plugin;
     private final DisplayRenderer renderer;
     private final NmsBridge nms;
-    private final Map<UUID, Gizmo> sessions = new HashMap<>();
-    private final Map<UUID, Integer> toggled = new HashMap<>();
+    private final Map<UUID, Gizmo> sessions = new ConcurrentHashMap<>();
+    private final Map<UUID, Integer> toggled = new ConcurrentHashMap<>();
     /**
      * The players whose shift key is down, as the server was told by their clients: the click on an entity carries
      * its own idea of it, which a client that does not send it leaves out.
      */
-    private final java.util.Set<UUID> sneaking = new java.util.HashSet<>();
+    private final java.util.Set<UUID> sneaking = ConcurrentHashMap.newKeySet();
     private volatile int tick;
     private final AdminMenu adminMenu;
     /**
@@ -293,7 +293,7 @@ public final class GizmoManager implements Listener {
     void forget(PlacedDisplay placed) {
         for (UUID uuid : new ArrayList<>(this.sessions.keySet())) {
             Gizmo gizmo = this.sessions.get(uuid);
-            if (gizmo.target() == placed) {
+            if (gizmo != null && gizmo.target() == placed) {
                 this.sessions.remove(uuid);
                 gizmo.abandon();
             }

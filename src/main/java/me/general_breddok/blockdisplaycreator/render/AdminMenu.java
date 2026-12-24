@@ -40,11 +40,11 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The admin panel of the gizmo: what is set on one placed block alone, on top of its file (the other blocks of the
@@ -138,21 +138,21 @@ public final class AdminMenu implements Listener {
     /**
      * The block each administrator last opened the panel of: the one {@code /bdc settings ...} acts on.
      */
-    private final Map<UUID, BlockRef> editing = new HashMap<>();
-    private final Map<UUID, BlockSettings> clipboard = new HashMap<>();
+    private final Map<UUID, BlockRef> editing = new ConcurrentHashMap<>();
+    private final Map<UUID, BlockSettings> clipboard = new ConcurrentHashMap<>();
     /**
      * The model the copied settings come from: a click box drawn for it is drawn again for another model.
      */
-    private final Map<UUID, String> clipboardModel = new HashMap<>();
+    private final Map<UUID, String> clipboardModel = new ConcurrentHashMap<>();
     /**
      * The outline of a hitbox drawn for each administrator.
      */
-    private final Map<UUID, BukkitTask> outlines = new HashMap<>();
+    private final Map<UUID, BukkitTask> outlines = new ConcurrentHashMap<>();
     /**
      * The panel each administrator has open: a click in any other inventory is left alone without asking it for its
      * holder (which copies the state of a container block on Paper).
      */
-    private final Map<UUID, Holder> open = new HashMap<>();
+    private final Map<UUID, Holder> open = new ConcurrentHashMap<>();
 
     AdminMenu(BlockDisplayCreator plugin, DisplayRenderer renderer, GizmoManager gizmos) {
         this.plugin = plugin;

@@ -15,10 +15,10 @@ import org.bukkit.persistence.PersistentDataType;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Runs the click commands of a click box, at most once per cooldown for each player.
@@ -37,7 +37,7 @@ public class InteractionHandlerDta implements InteractionHandler, DeepCloneable<
     public static final long LONG_COOLDOWN = 60_000L;
     /** Least time between two "come back in" messages to the same player. */
     private static final long MESSAGE_GAP = 1_000L;
-    private static final Map<UUID, Long> LAST_MESSAGE = new HashMap<>();
+    private static final Map<UUID, Long> LAST_MESSAGE = new ConcurrentHashMap<>();
 
     CommandBundle commandBundle;
     Cooldown<UUID> cooldown;
