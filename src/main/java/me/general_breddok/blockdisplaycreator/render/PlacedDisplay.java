@@ -94,8 +94,8 @@ final class PlacedDisplay {
     private Object[][] deltaPackets;
     private Object[][] unturnedDeltaPackets;
     /**
-     * For each part whose loop frames are sent as deltas, whether some client may hold something else than the previous
-     * frame of its loop left: it was just sent the part, or a pose of it that is not a frame (the block was shown, put back
+     * For each part whose loop frames are sent as deltas, or left out while they hold it ({@link DisplayModel#loopParts}),
+     * whether some client may hold something else than the previous frame of its loop left: it was just sent the part, or a pose of it that is not a frame (the block was shown, put back
      * at rest, taken to where the loops have it, moved or resized), or it was not sent the frames since (an animation
      * played for him alone, a loop too far from him). The next frame of the part is then sent whole, to everyone: a client
      * of the block that was sent it before has a frame that needs nothing more. Null while no part has a delta.
@@ -290,7 +290,7 @@ final class PlacedDisplay {
     }
 
     /**
-     * Every part sent as deltas is unsure: its next frame goes whole.
+     * Every part a loop moves is unsure: its next frame goes whole.
      */
     private void resetUnsure() {
         this.unsure = this.model.deltas == null ? null : new boolean[this.entityIds.length];
@@ -304,7 +304,7 @@ final class PlacedDisplay {
     void unsureAll() {
         if (this.unsure != null) {
             for (int part = 0; part < this.unsure.length; part++) {
-                if (this.model.deltaParts[part] && !this.unsure[part]) {
+                if (this.model.loopParts[part] && !this.unsure[part]) {
                     this.unsure[part] = true;
                     this.unsureCount++;
                 }
@@ -324,7 +324,7 @@ final class PlacedDisplay {
     }
 
     private void unsure(int part) {
-        if (this.unsure != null && this.model.deltaParts[part] && !this.unsure[part]) {
+        if (this.unsure != null && this.model.loopParts[part] && !this.unsure[part]) {
             this.unsure[part] = true;
             this.unsureCount++;
         }

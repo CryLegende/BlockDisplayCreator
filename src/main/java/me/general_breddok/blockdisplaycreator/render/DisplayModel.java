@@ -90,7 +90,7 @@ final class DisplayModel {
      * with {@code animation-frame-deltas: false}.
      * <p>
      * A frame that holds a part where the loop has already brought it sends that part nothing: {@link #HELD}, or
-     * {@link #HELD_UNEVEN}.
+     * {@link #HELD_UNEVEN}. That goes for the parts other animations move as well ({@link #loopParts}).
      */
     final byte[][][] deltas;
     /**
@@ -98,6 +98,12 @@ final class DisplayModel {
      * nothing turns it towards a player.
      */
     final boolean[] deltaParts;
+    /**
+     * For each entity, whether one loop moves it, whatever other animations do, and nothing turns it towards a player:
+     * its frames are left out while they hold it. A client sent something else for it since (a click, an animation of
+     * his own) is sent the next frame whole.
+     */
+    final boolean[] loopParts;
     /**
      * Its file's {@code look-at}: parts turned towards each player close by, or null.
      */
@@ -207,8 +213,9 @@ final class DisplayModel {
                          Object carrierType, float lift, Spin spin, NmsBridge nms) {
         this.spin = spin;
         this.varying = varying;
-        this.deltaParts = deltaParts(animations, varying, lookAt, elements.size());
-        this.deltas = deltas(nms, animations, varying, this.deltaParts);
+        this.deltaParts = loopParts(animations, varying, lookAt, elements.size(), true);
+        this.loopParts = loopParts(animations, varying, lookAt, elements.size(), false);
+        this.deltas = deltas(nms, animations, varying, this.deltaParts, this.loopParts);
         this.lookAt = lookAt;
         this.carried = carried;
         this.carrierType = carrierType;
@@ -276,8 +283,9 @@ final class DisplayModel {
         // worked out on the animations as written: lighter ones only leave out frames, never add a pose
         this.varying = model.varying;
         this.lookAt = model.lookAt;
-        this.deltaParts = deltaParts(this.animations, this.varying, this.lookAt, model.elements.size());
-        this.deltas = deltas(nms, this.animations, this.varying, this.deltaParts);
+        this.deltaParts = loopParts(this.animations, this.varying, this.lookAt, model.elements.size(), true);
+        this.loopParts = loopParts(this.animations, this.varying, this.lookAt, model.elements.size(), false);
+        this.deltas = deltas(nms, this.animations, this.varying, this.deltaParts, this.loopParts);
         this.approaches = approaches(this.animations);
         this.movesLook = movesLook(this.animations, this.lookAt);
         // whether an animation keeps the parts looking stays as worked out on it as written: a lighter one may have left
@@ -369,22 +377,22 @@ final class DisplayModel {
     }
 
     /**
-     * For each entity, whether its frames are sent as {@link #deltas}: it moves in some pose, a loop is the only
-     * animation that moves it, and no turn towards a player moves it either (those packets set its translation and rotation
-     * whatever its frames last gave it).
+     * For each entity, whether it moves in some pose, one loop moves it, and no turn towards a player does (those packets
+     * set its translation and rotation whatever its frames last gave it).
+     *
+     * @param alone whether no other animation may move it either
      */
-    private static boolean[] deltaParts(List<DisplayAnimation> animations, byte[] varying, LookAt lookAt, int parts) {
-        int[] owners = new int[parts];
-        boolean[] loop = new boolean[parts];
+    private static boolean[] loopParts(List<DisplayAnimation> animations, byte[] varying, LookAt lookAt, int parts, boolean alone) {
+        int[] loops = new int[parts];
+        int[] others = new int[parts];
         for (DisplayAnimation animation : animations) {
             for (int part : animation.touched) {
-                owners[part]++;
-                loop[part] = animation.trigger == DisplayAnimation.Trigger.LOOP;
+                (animation.trigger == DisplayAnimation.Trigger.LOOP ? loops : others)[part]++;
             }
         }
         boolean[] out = new boolean[parts];
         for (int part = 0; part < parts; part++) {
-            out[part] = owners[part] == 1 && loop[part] && varying[part] != 0 && (lookAt == null || !lookAt.turns(part));
+            out[part] = loops[part] == 1 && (!alone || others[part] == 0) && varying[part] != 0 && (lookAt == null || !lookAt.turns(part));
         }
         return out;
     }
@@ -392,12 +400,12 @@ final class DisplayModel {
     /**
      * What each frame of each loop sends each part it moves ({@link #deltas}), null when no part gets less than all.
      */
-    private static byte[][][] deltas(NmsBridge nms, List<DisplayAnimation> animations, byte[] varying, boolean[] deltaParts) {
+    private static byte[][][] deltas(NmsBridge nms, List<DisplayAnimation> animations, byte[] varying, boolean[] deltaParts, boolean[] loopParts) {
         if (!me.general_breddok.blockdisplaycreator.file.config.value.BooleanConfigValue.ANIMATION_FRAME_DELTAS || !nms.canAnimate()) {
             return null;
         }
         boolean any = false;
-        for (boolean part : deltaParts) {
+        for (boolean part : loopParts) {
             any |= part;
         }
         if (!any) {
@@ -407,13 +415,13 @@ final class DisplayModel {
         for (int a = 0; a < out.length; a++) {
             DisplayAnimation animation = animations.get(a);
             if (animation.trigger == DisplayAnimation.Trigger.LOOP) {
-                out[a] = deltas(nms, animation, varying, deltaParts);
+                out[a] = deltas(nms, animation, varying, deltaParts, loopParts);
             }
         }
         return out;
     }
 
-    private static byte[][] deltas(NmsBridge nms, DisplayAnimation loop, byte[] varying, boolean[] deltaParts) {
+    private static byte[][] deltas(NmsBridge nms, DisplayAnimation loop, byte[] varying, boolean[] deltaParts, boolean[] loopParts) {
         DisplayAnimation.Frame[] frames = loop.frames;
         byte[][] masks = new byte[frames.length][];
         for (int f = 0; f < frames.length; f++) {
@@ -430,7 +438,7 @@ final class DisplayModel {
                 }
             }
             int whole = varying[part] | DURATION;
-            if (!deltaParts[part]) {
+            if (!loopParts[part]) {
                 moves.forEach(move -> masks[move[0]][move[1]] = (byte) whole);
                 continue;
             }
@@ -444,7 +452,9 @@ final class DisplayModel {
             byte[] sent = deltas(at, over, loop.duration, varying[part], (before, after) -> nms.changedFields(
                     frames[moves.get(before)[0]].moving()[moves.get(before)[1]], frames[moves.get(after)[0]].moving()[moves.get(after)[1]]) & whole);
             for (int m = 0; m < sent.length; m++) {
-                masks[moves.get(m)[0]][moves.get(m)[1]] = sent[m];
+                boolean held = sent[m] == HELD || sent[m] == HELD_UNEVEN;
+                // a part other animations move is sent all or nothing: whole frames count on nothing the clients hold
+                masks[moves.get(m)[0]][moves.get(m)[1]] = deltaParts[part] ? sent[m] : held ? HELD : (byte) whole;
             }
         }
         return masks;
