@@ -6,6 +6,8 @@ import lombok.Getter;
 import lombok.experimental.FieldDefaults;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Arrays;
+
 
 /**
  * Enum representing different Minecraft versions.
@@ -60,6 +62,45 @@ public enum MinecraftVersion {
             }
         }
         return null;
+    }
+
+    /**
+     * Returns the MinecraftVersion a version string stands for, or the last one listed before it when it is not
+     * listed: a server on a Minecraft released after this plugin counts as the newest version known here.
+     *
+     * @param versionString The version string to match, numbers separated by dots.
+     * @return The corresponding MinecraftVersion, or null when the string is not a version or is older than all of them.
+     */
+    @Nullable
+    public static MinecraftVersion closest(String versionString) {
+        int[] wanted = numbers(versionString);
+        if (wanted == null) {
+            return null;
+        }
+        MinecraftVersion closest = null;
+        for (MinecraftVersion version : values()) {
+            if (compare(numbers(version.getLine()), wanted) <= 0) {
+                closest = version;
+            }
+        }
+        return closest;
+    }
+
+    private static int @Nullable [] numbers(String versionString) {
+        if (!versionString.matches("\\d{1,9}(\\.\\d{1,9})*")) {
+            return null;
+        }
+        return Arrays.stream(versionString.split("\\.")).mapToInt(Integer::parseInt).toArray();
+    }
+
+    private static int compare(int[] first, int[] second) {
+        for (int i = 0; i < Math.max(first.length, second.length); i++) {
+            int compared = Integer.compare(i < first.length ? first[i] : 0, i < second.length ? second[i] : 0);
+            if (compared != 0) {
+                return compared;
+            }
+        }
+        return 0;
     }
 
     /**

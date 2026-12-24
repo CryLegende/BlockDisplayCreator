@@ -3,6 +3,7 @@ package me.general_breddok.blockdisplaycreator.version;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.experimental.FieldDefaults;
+import me.general_breddok.blockdisplaycreator.util.ChatUtil;
 import org.bukkit.Server;
 
 import java.util.regex.Matcher;
@@ -42,15 +43,21 @@ public class VersionManager {
      * Resolves the current Minecraft version from the server.
      *
      * @param server the server instance
-     * @return the parsed {@link MinecraftVersion}
-     * @throws IllegalArgumentException if the version string is not supported
+     * @return the parsed {@link MinecraftVersion}, the closest one known below it when the server runs a version this
+     * plugin does not list
+     * @throws IllegalArgumentException if the server is older than every supported version
      */
     private MinecraftVersion resolveVersion(Server server) throws IllegalArgumentException {
         String versionString = extractVersion(server.getBukkitVersion());
-        MinecraftVersion minecraftVersion = MinecraftVersion.fromString(versionString);
+        MinecraftVersion minecraftVersion = MinecraftVersion.closest(versionString);
 
         if (minecraftVersion == null) {
             throw new IllegalArgumentException("Unsupported Minecraft version: " + versionString);
+        }
+
+        if (MinecraftVersion.fromString(versionString) == null) {
+            ChatUtil.log("&6[BlockDisplayCreator] &eMinecraft %s is not listed in this version of the plugin: it runs as on Minecraft %s.",
+                    versionString, minecraftVersion.getLine());
         }
 
         return minecraftVersion;
@@ -62,8 +69,8 @@ public class VersionManager {
      * @param bukkitVersion the Bukkit version string
      * @return the extracted Minecraft version
      */
-    private String extractVersion(String bukkitVersion) {
-        Matcher matcher = Pattern.compile("^\\d+(?:\\.\\d+)+").matcher(bukkitVersion);
+    static String extractVersion(String bukkitVersion) {
+        Matcher matcher = Pattern.compile("^\\d+(?:\\.\\d+)*").matcher(bukkitVersion);
 
         if (!matcher.find()) {
             throw new IllegalArgumentException("Cannot extract version from: " + bukkitVersion);
