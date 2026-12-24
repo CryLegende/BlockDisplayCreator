@@ -22,6 +22,17 @@ import java.util.List;
 
 @UtilityClass
 public class CommandUtil {
+    /**
+     * Gives a player the item of a custom block, its placeholders read for him, dropped at his feet when his inventory
+     * is full. The item given in is not changed: the next one it goes to gets his own.
+     */
+    public void give(Player player, AbstractCustomBlock abstractCustomBlock, ItemStack item) {
+        ItemStack given = item.clone();
+        applyPlaceholdersForItem(given, player);
+        applyPlaceholdersForCommand(abstractCustomBlock, given, player);
+        ItemUtil.distributeItem(player, given);
+    }
+
     public void applyPlaceholdersForItem(ItemStack item, Player player) {
         ItemMeta itemMeta = item.getItemMeta();
         Plugin placeholderApi = BlockDisplayCreator.getInstance().getDependentPluginsManager().getPlaceholderApi();

@@ -9,7 +9,6 @@ import me.general_breddok.blockdisplaycreator.file.config.value.StringMessagesVa
 import me.general_breddok.blockdisplaycreator.permission.DefaultPermissions;
 import me.general_breddok.blockdisplaycreator.util.ChatUtil;
 import me.general_breddok.blockdisplaycreator.util.CommandUtil;
-import me.general_breddok.blockdisplaycreator.util.ItemUtil;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
@@ -62,7 +61,7 @@ public class CustomBlockGiveSpigotCommand implements TabExecutor {
         }
 
         if (!service.getStorage().containsAbstractCustomBlock(arg1)) {
-            ChatUtil.sendMessage(sender, StringMessagesValue.COMMAND_BLOCK_NOT_EXISTS.replace("%customblock_name%", arg3));
+            ChatUtil.sendMessage(sender, StringMessagesValue.COMMAND_BLOCK_NOT_EXISTS.replace("%customblock_name%", arg1));
             return true;
         }
 
@@ -92,10 +91,7 @@ public class CustomBlockGiveSpigotCommand implements TabExecutor {
                 ChatUtil.sendMessage(sender, StringMessagesValue.COMMAND_CUSTOM_BLOCK_GIVE_NO_PLAYER);
                 return true;
             } else {
-                CommandUtil.applyPlaceholdersForItem(customBlockItem, player);
-                CommandUtil.applyPlaceholdersForCommand(abstractCustomBlock, customBlockItem, player);
-
-                ItemUtil.distributeItem(player, customBlockItem);
+                CommandUtil.give(player, abstractCustomBlock, customBlockItem);
                 ChatUtil.sendMessage(player,
                         StringMessagesValue.COMMAND_CUSTOM_BLOCK_GIVE_PLAYER_RECEIVE
                                 .replace("%customblock_name%", arg1)
@@ -106,9 +102,7 @@ public class CustomBlockGiveSpigotCommand implements TabExecutor {
             switch (arg2) {
                 case "@a" -> {
                     for (Player recipient : Bukkit.getOnlinePlayers()) {
-                        CommandUtil.applyPlaceholdersForItem(customBlockItem, recipient);
-                        CommandUtil.applyPlaceholdersForCommand(abstractCustomBlock, customBlockItem, recipient);
-                        ItemUtil.distributeItem(recipient, customBlockItem);
+                        CommandUtil.give(recipient, abstractCustomBlock, customBlockItem);
                     }
                     ChatUtil.sendMessage(sender, "&bYou have given the &l%s&ox%s&r&b block to all players", arg1, amount);
                     return true;
@@ -119,9 +113,7 @@ public class CustomBlockGiveSpigotCommand implements TabExecutor {
                         return true;
                     }
 
-                    CommandUtil.applyPlaceholdersForItem(customBlockItem, player);
-                    CommandUtil.applyPlaceholdersForCommand(abstractCustomBlock, customBlockItem, player);
-                    ItemUtil.distributeItem(player, customBlockItem);
+                    CommandUtil.give(player, abstractCustomBlock, customBlockItem);
                     ChatUtil.sendMessage(sender, "&bYou have received the &l%s&ox%s&r&b block", arg1, amount);
                     return true;
                 }
@@ -133,9 +125,7 @@ public class CustomBlockGiveSpigotCommand implements TabExecutor {
                         return true;
                     }
 
-                    CommandUtil.applyPlaceholdersForItem(customBlockItem, randomPlayer);
-                    CommandUtil.applyPlaceholdersForCommand(abstractCustomBlock, customBlockItem, randomPlayer);
-                    ItemUtil.distributeItem(randomPlayer, customBlockItem);
+                    CommandUtil.give(randomPlayer, abstractCustomBlock, customBlockItem);
                     ChatUtil.sendMessage(sender, "&bYou have given the &l%s&ox%s&r&b block to random player %s", arg1, amount, randomPlayer.getName());
                     return true;
                 }
@@ -146,10 +136,7 @@ public class CustomBlockGiveSpigotCommand implements TabExecutor {
                     }
 
                     Player nearestPlayer = TargetSelectorType.getNearestPlayer(player.getLocation(), player);
-                    CommandUtil.applyPlaceholdersForItem(customBlockItem, nearestPlayer);
-                    CommandUtil.applyPlaceholdersForCommand(abstractCustomBlock, customBlockItem, nearestPlayer);
-
-                    ItemUtil.distributeItem(nearestPlayer, customBlockItem);
+                    CommandUtil.give(nearestPlayer, abstractCustomBlock, customBlockItem);
                     ChatUtil.sendMessage(sender, "&bYou have given the &l%s&ox%s&r&b block to nearest player %s", arg1, amount, nearestPlayer.getName());
                     return true;
                 }
@@ -161,9 +148,7 @@ public class CustomBlockGiveSpigotCommand implements TabExecutor {
                         return true;
                     }
 
-                    CommandUtil.applyPlaceholdersForItem(customBlockItem, recipient);
-                    CommandUtil.applyPlaceholdersForCommand(abstractCustomBlock, customBlockItem, recipient);
-                    ItemUtil.distributeItem(recipient, customBlockItem);
+                    CommandUtil.give(recipient, abstractCustomBlock, customBlockItem);
                     ChatUtil.sendMessage(sender, "&bYou have given the &l%s&ox%s&r&b block to player %s", arg1, amount, recipient.getName());
                     return true;
                 }
@@ -176,6 +161,10 @@ public class CustomBlockGiveSpigotCommand implements TabExecutor {
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String label, String[] args) {
         List<String> result = new ArrayList<>();
+        if (!sender.hasPermission(DefaultPermissions.BDC.Command.GIVE_CB)) {
+            // the names of the blocks are not everyone's to read
+            return result;
+        }
         List<String> blocksNames = service.getStorage().getNames();
 
         String arg1 = null;

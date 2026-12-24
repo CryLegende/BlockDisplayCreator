@@ -10,8 +10,6 @@ import me.general_breddok.blockdisplaycreator.permission.DefaultPermissions;
 import me.general_breddok.blockdisplaycreator.placeholder.universal.LocationPlaceholder;
 import me.general_breddok.blockdisplaycreator.util.ChatUtil;
 import me.general_breddok.blockdisplaycreator.util.CommandUtil;
-import me.general_breddok.blockdisplaycreator.util.ItemUtil;
-import me.general_breddok.blockdisplaycreator.world.WorldSelection;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Location;
@@ -48,10 +46,6 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
 
-        /*if (!sender.hasPermission(DefaultPermissions.BDC.Command.BASE)) {
-            ChatUtil.sendMessage(sender, "&cYou do not have permission to use this command");
-            return true;
-        }*/
 
         String arg1 = null;
         String arg2 = null;
@@ -60,8 +54,6 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
         String arg5 = null;
         String arg6 = null;
         String arg7 = null;
-        String arg8 = null;
-        String arg9 = null;
         Player player = null;
 
         try {
@@ -72,8 +64,6 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
             arg5 = args[4];
             arg6 = args[5];
             arg7 = args[6];
-            arg8 = args[7];
-            arg9 = args[8];
         } catch (ArrayIndexOutOfBoundsException ignored) {
         }
 
@@ -86,8 +76,6 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
             return true;
         }
 
-        String finalArg5 = arg5;
-        String finalArg3 = arg3;
         switch (arg1) {
             case "custom-block" -> {
 
@@ -98,99 +86,6 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
                 final CustomBlockStorage storage = service.getStorage();
 
                 switch (arg2) {
-                    /*case "create" -> {
-
-                        ChatUtil.log("1");
-
-                        if (!sender.hasPermission(DefaultPermissions.BDC.Command.CREATE_CB)) {
-                            ChatUtil.sendMessage(sender, "&cYou do not have permission to use this command");
-                            return true;
-                        }
-
-                        if (arg3 == null) {
-                            ChatUtil.sendMessage(sender, "&cYou didn't specify a name for the new block!");
-                            return true;
-                        }
-
-                        if (arg4 == null) {
-                            ChatUtil.sendMessage(sender, "&cYou didn't specify a BDEngine model id for the display of " + arg3 + " block!");
-                            return true;
-                        }
-
-                        if (arg5 == null) {
-                            ChatUtil.sendMessage(sender, "&cYou didn't specify an item material for the " + arg3 + " block!");
-                            return true;
-                        }
-
-                        if (FileUtil.containsFile(BlockDisplayCreator.getInstance().getDataFolder().toPath().resolve("custom-blocks"), arg3 + ".yml")) {
-                            ChatUtil.sendMessage(sender, "&cA custom block with the name " + arg3 + " already exists.");
-                            return true;
-                        }
-
-                        int modelId;
-
-                        try {
-                            modelId = Integer.parseInt(arg4);
-                        } catch (NumberFormatException e) {
-                            ChatUtil.sendMessage(sender, "&cThe BDEngine model id must be a number!");
-                            return true;
-                        }
-
-                        if (ItemUtil.BLOCK_MATERIAL_NAMES.stream().noneMatch(materialName -> materialName.equalsIgnoreCase(finalArg5))) {
-                            ChatUtil.sendMessage(sender, "&cThe item material " + finalArg5 + " is not a valid block material!");
-                            return true;
-                        }
-
-                        Material itemMaterial = Material.getMaterial(finalArg5.toUpperCase());
-
-                        float interactionWidth = 1.001f;
-                        float interactionHeight = 1.001f;
-
-                        if (arg6 != null) {
-                            try {
-                                interactionWidth = Float.parseFloat(arg6);
-                            } catch (NumberFormatException e) {
-                                ChatUtil.sendMessage(sender, "&cThe interaction width must be a number!");
-                                return true;
-                            }
-                        }
-
-                        if (arg7 != null) {
-                            try {
-                                interactionHeight = Float.parseFloat(arg7);
-                            } catch (NumberFormatException e) {
-                                ChatUtil.sendMessage(sender, "&cThe interaction height must be a number!");
-                                return true;
-                            }
-                        }
-
-                        BDEModel model;
-
-                        ChatUtil.log("2");
-
-                        try {
-                            model = new NetworkBDEModel(modelId);
-                        } catch (
-                                InvalidResponseException e) {
-                            throw new RuntimeException(e);
-                        }
-
-                        ChatUtil.log("3");
-
-                        List<String> summonCommands = model.getSummonCommands();
-
-                        CustomBlockFileRepository.saveAbstractCustomBlock(BlockDisplayCreator.getInstance().getDataFolder().toPath(), arg3, summonCommands, itemMaterial, interactionWidth, interactionHeight);
-
-                        ChatUtil.log("4");
-
-                        storage.reload(arg3);
-
-                        ChatUtil.log("5");
-                        ChatUtil.sendMessage(sender, StringMessagesValue.COMMAND_CUSTOM_BLOCK_CREATE_SUCCESS.replace("%customblock_name%", arg3));
-
-
-                    }*/
-
                     case "place" -> place(sender, args, storage);
 
                     case "break" -> breakAt(sender, args);
@@ -239,26 +134,18 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
                             if (player == null) {
                                 ChatUtil.sendMessage(sender, StringMessagesValue.COMMAND_CUSTOM_BLOCK_GIVE_NO_PLAYER);
                                 return true;
-                            } else {
-                                CommandUtil.applyPlaceholdersForItem(customBlockItem, player);
-                                CommandUtil.applyPlaceholdersForCommand(abstractCustomBlock, customBlockItem, player);
-
-                                ItemUtil.distributeItem(player, customBlockItem);
-
-                                ChatUtil.sendMessage(player,
-                                        StringMessagesValue.COMMAND_CUSTOM_BLOCK_GIVE_PLAYER_RECEIVE
-                                                .replace("%customblock_name%", arg3)
-                                                .replace("%amount%", String.valueOf(amount))
-                                );
                             }
+                            CommandUtil.give(player, abstractCustomBlock, customBlockItem);
+                            ChatUtil.sendMessage(player,
+                                    StringMessagesValue.COMMAND_CUSTOM_BLOCK_GIVE_PLAYER_RECEIVE
+                                            .replace("%customblock_name%", arg3)
+                                            .replace("%amount%", String.valueOf(amount))
+                            );
                         } else {
                             switch (arg4) {
                                 case "@a" -> {
                                     for (Player recipient : Bukkit.getOnlinePlayers()) {
-                                        CommandUtil.applyPlaceholdersForItem(customBlockItem, recipient);
-                                        CommandUtil.applyPlaceholdersForCommand(abstractCustomBlock, customBlockItem, recipient);
-
-                                        ItemUtil.distributeItem(recipient, customBlockItem);
+                                        CommandUtil.give(recipient, abstractCustomBlock, customBlockItem);
                                         notifyRecipient(recipient, arg3, amount, silent);
                                     }
                                     ChatUtil.sendMessage(sender, "&bYou have given the &l%s&ox%s&r&b block to all players", arg3, amount);
@@ -270,10 +157,7 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
                                         return true;
                                     }
 
-                                    CommandUtil.applyPlaceholdersForItem(customBlockItem, player);
-                                    CommandUtil.applyPlaceholdersForCommand(abstractCustomBlock, customBlockItem, player);
-
-                                    ItemUtil.distributeItem(player, customBlockItem);
+                                    CommandUtil.give(player, abstractCustomBlock, customBlockItem);
 
                                     ChatUtil.sendMessage(sender, "&bYou have received the &l%s&ox%s&r&b block", arg3, amount);
                                     return true;
@@ -286,10 +170,7 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
                                         return true;
                                     }
 
-                                    CommandUtil.applyPlaceholdersForItem(customBlockItem, randomPlayer);
-                                    CommandUtil.applyPlaceholdersForCommand(abstractCustomBlock, customBlockItem, randomPlayer);
-
-                                    ItemUtil.distributeItem(randomPlayer, customBlockItem);
+                                    CommandUtil.give(randomPlayer, abstractCustomBlock, customBlockItem);
                                     notifyRecipient(randomPlayer, arg3, amount, silent);
 
                                     ChatUtil.sendMessage(sender, "&bYou have given the &l%s&ox%s&r&b block to random player %s", arg3, amount, randomPlayer.getName());
@@ -303,10 +184,7 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
 
                                     Player nearestPlayer = TargetSelectorType.getNearestPlayer(player.getLocation(), player);
 
-                                    CommandUtil.applyPlaceholdersForItem(customBlockItem, nearestPlayer);
-                                    CommandUtil.applyPlaceholdersForCommand(abstractCustomBlock, customBlockItem, nearestPlayer);
-
-                                    ItemUtil.distributeItem(nearestPlayer, customBlockItem);
+                                    CommandUtil.give(nearestPlayer, abstractCustomBlock, customBlockItem);
                                     notifyRecipient(nearestPlayer, arg3, amount, silent);
 
                                     ChatUtil.sendMessage(sender, "&bYou have given the &l%s&ox%s&r&b block to nearest player %s", arg3, amount, nearestPlayer.getName());
@@ -316,14 +194,11 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
                                     Player recipient = Bukkit.getPlayer(arg4);
 
                                     if (recipient == null) {
-                                        ChatUtil.sendMessage(sender, "&cYou specified a non-existent selector or player name", arg4);
+                                        ChatUtil.sendMessage(sender, "&cYou specified a non-existent selector or player name");
                                         return true;
                                     }
 
-                                    CommandUtil.applyPlaceholdersForItem(customBlockItem, recipient);
-                                    CommandUtil.applyPlaceholdersForCommand(abstractCustomBlock, customBlockItem, recipient);
-
-                                    ItemUtil.distributeItem(recipient, customBlockItem);
+                                    CommandUtil.give(recipient, abstractCustomBlock, customBlockItem);
                                     notifyRecipient(recipient, arg3, amount, silent);
 
                                     ChatUtil.sendMessage(sender, "&bYou have given the &l%s&ox%s&r&b block to player %s", arg3, amount, recipient.getName());
@@ -332,236 +207,6 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
                             }
                         }
                     }
-                    /*case "editfile" -> {
-
-                        if (arg3 == null) {
-                            ChatUtil.sendMessage(sender, "&cYou didn't specify a block!");
-                            return true;
-                        }
-
-                        if (arg4 == null) {
-                            ChatUtil.sendMessage(sender, "&cYou didn't specify a parameter!");
-                            return true;
-                        }
-
-                        switch (arg4) {
-                            case "sides-count" -> {
-                                if (arg5 == null) {
-                                    return false;
-                                }
-
-                                int value = 4;
-
-                                try {
-                                    value = Integer.parseInt(arg5);
-                                } catch (NumberFormatException ignored) {
-                                }
-
-                                setCustomBlockParameter(arg3, List.of(arg4), value, sender);
-                            }
-                            case "display" -> {
-                                if (arg5 == null) {
-                                    return false;
-                                }
-
-                                switch (arg5) {
-                                    case "glowing" -> {
-                                        if (arg6 == null) {
-                                            return false;
-                                        }
-
-                                        setCustomBlockParameter(arg3, List.of(arg4, arg5), arg6, sender);
-                                    }
-                                    case "glow-color-override" -> {
-                                        if (arg6 == null) {
-                                            return false;
-                                        }
-
-                                        int value = 1;
-
-                                        try {
-                                            value = Integer.parseInt(arg6);
-                                        } catch (NumberFormatException ignored) {
-                                        }
-
-                                        setCustomBlockParameter(arg3, List.of(arg4, arg5), value, sender);
-                                    }
-                                }
-                            }
-                            case "central-material" -> {
-
-                                if (arg5 == null) {
-                                    return false;
-                                }
-
-                                setCustomBlockParameter(arg3, List.of(arg4), arg5, sender);
-
-                            }
-                            case "item" -> {
-
-                                if (arg5 == null) {
-                                    return false;
-                                }
-
-                                switch (arg5) {
-                                    case "material" -> {
-                                        if (arg6 == null) {
-                                            return false;
-                                        }
-
-                                        setCustomBlockParameter(arg3, List.of(arg4, arg5), arg6, sender);
-                                    }
-                                    case "name" -> {
-                                        if (arg6 == null) {
-                                            return false;
-                                        }
-
-                                        String name = String.join(" ", Arrays.copyOfRange(args, 5, args.length));
-
-                                        setCustomBlockParameter(arg3, List.of(arg4, arg5), name, sender);
-                                    }
-                                    case "enchantments" -> {
-                                        if (arg6 == null) {
-                                            return false;
-                                        }
-
-                                        int level = 1;
-
-                                        try {
-                                            level = Integer.parseInt(
-                                                    Optional.ofNullable(arg7).orElse("1")
-                                            );
-                                        } catch (NumberFormatException ignored) {
-                                        }
-
-                                        setCustomBlockParameter(arg3, List.of(arg4, arg5, arg6), level, sender);
-                                    }
-                                    case "item-flags" -> {
-                                        if (arg6 == null) {
-                                            return false;
-                                        }
-
-                                        setCustomBlockParameter(arg3, List.of(arg4, arg5), List.of(arg6), sender);
-                                    }
-                                    case "lore" -> {
-
-                                        if (arg6 == null) {
-                                            return false;
-                                        }
-
-                                        String lore = String.join(" ", Arrays.copyOfRange(args, 5, args.length));
-
-                                        setCustomBlockParameter(arg3, List.of(arg4, arg5), List.of(lore), sender);
-                                    }
-                                    case "skullmeta" -> {
-
-                                        if (arg6 == null) {
-                                            return false;
-                                        }
-
-                                        switch (arg6) {
-                                            case "url" -> {
-
-                                                if (arg7 == null) {
-                                                    return false;
-                                                }
-
-                                                setCustomBlockParameter(arg3, List.of(arg4, arg5, arg6), arg7, sender);
-                                            }
-                                            default -> {
-                                                return false;
-                                            }
-                                        }
-                                    }
-                                    default -> {
-                                        return false;
-                                    }
-                                }
-                            }
-                            *//*case "interaction" -> {
-
-                                if (arg5 == null) {
-                                    return false;
-                                }
-
-                                switch (arg5) {
-                                    case "width", "height" -> {
-
-                                        if (arg6 == null) {
-                                            return false;
-                                        }
-
-                                        float value = 1.001F;
-
-                                        try {
-                                            value = Float.parseFloat(arg6);
-                                        } catch (NumberFormatException ignored) {
-                                        }
-
-                                        setCustomBlockParameter(List.of(arg1, arg3, arg4, arg5), value, sender);
-                                    }
-                                    case "command" -> {
-
-                                        if (arg6 == null) {
-                                            return false;
-                                        }
-
-                                        String interactionCommand = String.join(" ", Arrays.copyOfRange(args, 5, args.length));
-
-                                        setCustomBlockParameter(List.of(arg1, arg3, arg4, arg5), List.of(interactionCommand), sender);
-                                    }
-                                    case "command-source" -> {
-
-                                        if (arg6 == null) {
-                                            return false;
-                                        }
-
-                                        setCustomBlockParameter(List.of(arg1, arg3, arg4, arg5), arg6, sender);
-                                    }
-                                }
-                            }*//*
-                            case "sound" -> {
-                                if (arg5 == null) {
-                                    return false;
-                                }
-
-                                switch (arg5) {
-                                    case "break", "place" -> {
-                                        if (arg6 == null) {
-                                            return false;
-                                        }
-
-                                        switch (arg6) {
-                                            case "volume", "pitch" -> {
-                                                if (arg7 == null) {
-                                                    return false;
-                                                }
-
-                                                float value = 1F;
-
-                                                try {
-                                                    value = Float.parseFloat(arg7);
-                                                } catch (NumberFormatException ignored) {
-                                                }
-
-                                                setCustomBlockParameter(arg3, List.of(arg4, arg5, arg6), value, sender);
-                                            }
-                                            case "sound-type" -> {
-                                                if (arg7 == null) {
-                                                    return false;
-                                                }
-
-                                                setCustomBlockParameter(arg3, List.of(arg4, arg5, arg6), arg7, sender);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            default -> {
-                                return false;
-                            }
-                        }
-                    }*/
                     default -> {
                         return false;
                     }
@@ -606,7 +251,7 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
                                     ),
                             player
                     );
-                } catch (NumberFormatException exception) {
+                } catch (IllegalArgumentException exception) {
                     ChatUtil.sendMessage(sender, "&cIt looks like you entered the wrong number");
                     return true;
                 }
@@ -884,11 +529,6 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String label, String[] args) {
         List<String> result = new ArrayList<>();
-        /*Material[] materials = Material.values();
-        List<Material> blockMaterials = Arrays.stream(materials).filter(Material::isBlock).toList();
-        List<Enchantment> enchantments = List.of(Enchantment.values());
-        List<ItemFlag> itemFlags = List.of(ItemFlag.values());
-        Sound[] sounds = Sound.values();*/
 
         List<String> blocksNames = service.getStorage().getNames();
         Location lookingLocation = null;
@@ -929,14 +569,17 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
         }
 
         if (args.length == 1) {
-            StringUtil.copyPartialMatches(arg1, List.of(
+            StringUtil.copyPartialMatches(arg1, java.util.stream.Stream.of(
                     "custom-block",
                     "import",
                     "animation",
                     "settings",
                     "erasecbdata",
                     "reload"
-            ), result);
+            ).filter(subcommand -> mayUse(sender, subcommand)).toList(), result);
+        } else if (!mayUse(sender, arg1)) {
+            // the names of the blocks are not everyone's to read
+            return result;
         } else if (arg1.equals("animation")) {
             animationTab(args, lookingLocation, result);
         } else if (arg1.equals("settings")) {
@@ -964,8 +607,6 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
                         "give",
                         "place",
                         "break"
-                        /*"create",
-                        "set"*/
                 ), result);
             } else if (arg1.equals("reload")) {
                 StringUtil.copyPartialMatches(arg2, blocksNames, result);
@@ -983,17 +624,7 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
                 if (player != null) {
                     StringUtil.copyPartialMatches(arg4, Collections.singletonList("" + lookingLocation.getBlockZ()), result);
                 }
-            } /*else if (arg2.equals("set")) {
-
-                StringUtil.copyPartialMatches(arg4, List.of(
-                        "central-material",
-                        "item",
-                        *//*"interactions",*//*
-                        "sound",
-                        "display",
-                        "sides-count"
-                ), result);
-            }*/ else if (arg2.equals("give")) {
+            } else if (arg2.equals("give")) {
 
                 List<String> tabComplete = new ArrayList<>();
 
@@ -1022,39 +653,6 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
                     StringUtil.copyPartialMatches(arg5, Collections.singletonList(lookingLocation.getBlockY() + " " + lookingLocation.getBlockZ()), result);
                 }
             }
-            /*else if (arg2.equals("create")) {
-                StringUtil.copyPartialMatches(arg5, ItemUtil.BLOCK_MATERIAL_NAMES, result);
-            }*/
-            /*else if (arg4.equals("central-material")) {
-                StringUtil.copyPartialMatches(arg5, blockMaterials.stream().map(Object::toString).toList(), result);
-            } else if (arg4.equals("item")) {
-                StringUtil.copyPartialMatches(arg5, List.of(
-                        "material",
-                        "name",
-                        "enchantments",
-                        "item-flags",
-                        "lore",
-                        "skullmeta"
-                ), result);
-            } */
-            /*}else if (arg4.equals("interactions")) {
-                StringUtil.copyPartialMatches(arg5, List.of(
-                        "width",
-                        "height",
-                        "command",
-                        "command-source"
-                ), result);
-            }*//* else if (arg4.equals("display")) {
-                StringUtil.copyPartialMatches(arg5, List.of(
-                        "glowing",
-                        "glow-color-override"
-                ), result);
-            } else if (arg4.equals("sound")) {
-                StringUtil.copyPartialMatches(arg5, List.of(
-                        "break",
-                        "place"
-                ), result);
-            }*/
         } else if (args.length == 6) {
             if (arg1.equals("erasecbdata")) {
                 if (player != null) {
@@ -1065,22 +663,6 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
                     StringUtil.copyPartialMatches(arg6, Collections.singletonList("" + lookingLocation.getBlockZ()), result);
                 }
             }
-
-            /*else if (arg5.equals("material")) {
-                StringUtil.copyPartialMatches(arg6, Arrays.stream(materials).map(Object::toString).toList(), result);
-            } else if (arg5.equals("enchantments")) {
-                StringUtil.copyPartialMatches(arg6, enchantments.stream().map(enchantment -> enchantment.getKey().getKey().toUpperCase()).toList(), result);
-            } else if (arg5.equals("item-flags")) {
-                StringUtil.copyPartialMatches(arg6, itemFlags.stream().map(Object::toString).toList(), result);
-            } else if (arg5.equals("skullmeta")) {
-                StringUtil.copyPartialMatches(arg6, List.of("url"), result);
-            } else if (arg5.equals("command-source")) {
-                StringUtil.copyPartialMatches(arg6, List.of("player", "console"), result);
-            } else if (arg5.equals("glowing")) {
-                StringUtil.copyPartialMatches(arg6, List.of("true", "false"), result);
-            } else if (arg5.equals("break") || arg5.equals("place")) {
-                StringUtil.copyPartialMatches(arg6, List.of("sound-type", "volume", "pitch"), result);
-            }*/
         } else if (args.length == 7) {
             if (arg1.equals("erasecbdata")) {
                 if (player != null) {
@@ -1091,9 +673,6 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
                 Bukkit.getWorlds().forEach(world -> next.add(world.getName()));
                 StringUtil.copyPartialMatches(arg7, next, result);
             }
-                /*else if (arg6.equals("sound-type")) {
-                StringUtil.copyPartialMatches(arg7, Arrays.stream(sounds).map(Enum::name).toList(), result);
-            }*/
         } else if (args.length == 8 && arg1.equals("custom-block") && arg2.equals("place")) {
             // after a world: a face or a yaw; after a face: a yaw
             List<String> next = new ArrayList<>(List.of("0", "90", "180", "270"));
@@ -1109,13 +688,29 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
 
 
     /**
+     * Whether a sender may run a subcommand of /bdc, or one of those under it.
+     */
+    private static boolean mayUse(CommandSender sender, String subcommand) {
+        return switch (subcommand) {
+            case "custom-block" -> sender.hasPermission(DefaultPermissions.BDC.Command.GIVE_CB) || sender.hasPermission(DefaultPermissions.BDC.Command.PLACE_CB)
+                    || sender.hasPermission(DefaultPermissions.BDC.Command.BREAK_CB);
+            case "import" -> sender.hasPermission(DefaultPermissions.BDC.Command.IMPORT);
+            case "animation" -> sender.hasPermission(DefaultPermissions.BDC.Command.ANIMATION);
+            case "settings" -> sender.hasPermission(me.general_breddok.blockdisplaycreator.render.GizmoManager.ADMIN_PERMISSION);
+            case "erasecbdata" -> sender.hasPermission(DefaultPermissions.BDC.Command.ERASE_CB_DATA);
+            case "reload" -> sender.hasPermission(DefaultPermissions.BDC.Command.RELOAD);
+            default -> false;
+        };
+    }
+
+    /**
      * /bdc import &lt;number or link of the model on block-display.com&gt; &lt;name&gt; [click|loop|place] [turn]
      * <p>
      * Creates the file of a custom block from a model of the site: its display entities, a click box fitted to
      * it and its animation if it has one. The download and the conversion run off the main thread.
      */
     private void importModel(CommandSender sender, String[] args) {
-        if (!sender.hasPermission("bdc.command.import")) {
+        if (!sender.hasPermission(DefaultPermissions.BDC.Command.IMPORT)) {
             ChatUtil.sendMessage(sender, "&cYou do not have the permission to import models.");
             return;
         }
@@ -1197,7 +792,7 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
      * nothing, so that plugins can run it at every use.
      */
     private void animation(CommandSender sender, String[] args) {
-        if (!sender.hasPermission("bdc.command.animation")) {
+        if (!sender.hasPermission(DefaultPermissions.BDC.Command.ANIMATION)) {
             ChatUtil.sendMessage(sender, "&cYou do not have permission to use this command");
             return;
         }
@@ -1359,8 +954,21 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
         return world.getBlockAt((int) Math.floor(position[0]), (int) Math.floor(position[1]), (int) Math.floor(position[2]));
     }
 
+    /**
+     * The chunks an area to erase may cover: each one is loaded.
+     */
+    private static final int ERASED_CHUNKS = 1024;
+
     private void eraseCbData(BoundingBox boundingBox, Player sender) {
-        WorldSelection worldSelection = new WorldSelection(boundingBox, sender.getWorld());
+        int minX = (int) Math.floor(boundingBox.getMinX()) >> 4;
+        int maxX = (int) Math.floor(boundingBox.getMaxX()) >> 4;
+        int minZ = (int) Math.floor(boundingBox.getMinZ()) >> 4;
+        int maxZ = (int) Math.floor(boundingBox.getMaxZ()) >> 4;
+        long chunks = (long) (maxX - minX + 1) * (maxZ - minZ + 1);
+        if (chunks > ERASED_CHUNKS) {
+            ChatUtil.sendMessage(sender, "&cThe area is too large: " + chunks + " chunks, " + ERASED_CHUNKS + " at most");
+            return;
+        }
 
         List<Entity> displayEntities = new ArrayList<>();
         List<Entity> interactions = new ArrayList<>();
@@ -1381,32 +989,20 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
         });
 
 
-        final int[] blocksCount = {0};
+        int blocksCount = 0;
 
-        worldSelection.getLocations().forEach(location -> {
-                    CustomBlockData customBlockData = new CustomBlockData(location.getBlock(), BlockDisplayCreator.getInstance());
-
-                    if (customBlockData.has(CustomBlockKey.NAME)) {
-                        me.general_breddok.blockdisplaycreator.island.IslandDecorations.removedAt(location.getBlock(),
-                                customBlockData.get(CustomBlockKey.NAME, org.bukkit.persistence.PersistentDataType.STRING));
-                        customBlockData.remove(CustomBlockKey.NAME);
-                        customBlockData.remove(CustomBlockKey.SERVICE_CLASS);
-                        customBlockData.remove(CustomBlockKey.LOCATION);
-                        customBlockData.remove(CustomBlockKey.CUSTOM_BLOCK_UUID);
-                        customBlockData.remove(CustomBlockKey.DISPLAY_UUID);
-                        customBlockData.remove(CustomBlockKey.INTERACTION_UUID);
-                        customBlockData.remove(CustomBlockKey.COLLISION_UUID);
-                        customBlockData.remove(CustomBlockKey.INTERACTION_IDENTIFIER);
-                        customBlockData.remove(CustomBlockKey.COLLISION_IDENTIFIER);
-                        customBlockData.remove(CustomBlockKey.BLOCK_ROTATION);
-                        customBlockData.remove(CustomBlockKey.ITEM);
-                        customBlockData.remove(CustomBlockKey.DISPLAY_SPAWN_COMMAND);
-                        // the rest of its data, and its display entities when they are shown through packets
-                        me.general_breddok.blockdisplaycreator.custom.block.BDCCustomBlockService.clearCustomBlockData(customBlockData);
-                        blocksCount[0]++;
+        for (int x = minX; x <= maxX; x++) {
+            for (int z = minZ; z <= maxZ; z++) {
+                for (Block block : CustomBlockData.getBlocksWithCustomData(this.plugin, sender.getWorld().getChunkAt(x, z))) {
+                    CustomBlockData customBlockData = new CustomBlockData(block, this.plugin);
+                    if (customBlockData.has(CustomBlockKey.NAME) && holds(boundingBox, block)) {
+                        // all of its data, and its display entities when they are shown through packets
+                        BDCCustomBlockService.clearCustomBlockData(customBlockData);
+                        blocksCount++;
                     }
                 }
-        );
+            }
+        }
 
         displayEntities.forEach(Entity::remove);
         interactions.forEach(Entity::remove);
@@ -1415,7 +1011,13 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
         ChatUtil.sendMessage(sender, "&6Killed %d display entities", displayEntities.size());
         ChatUtil.sendMessage(sender, "&6Killed %d interaction entities", interactions.size());
         ChatUtil.sendMessage(sender, "&6Killed %d collision entities", collisions.size());
-        ChatUtil.sendMessage(sender, "&6Cleared %d custom blocks", blocksCount[0]);
+        ChatUtil.sendMessage(sender, "&6Cleared %d custom blocks", blocksCount);
+    }
+
+    private static boolean holds(BoundingBox box, Block block) {
+        return block.getX() >= Math.floor(box.getMinX()) && block.getX() <= Math.floor(box.getMaxX())
+                && block.getY() >= Math.floor(box.getMinY()) && block.getY() <= Math.floor(box.getMaxY())
+                && block.getZ() >= Math.floor(box.getMinZ()) && block.getZ() <= Math.floor(box.getMaxZ());
     }
 
     private double parseCoordinate(String coord) {

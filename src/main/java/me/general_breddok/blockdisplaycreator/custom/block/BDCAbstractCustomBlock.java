@@ -237,7 +237,7 @@ public class BDCAbstractCustomBlock implements AbstractCustomBlock {
 
     /**
      * Creates a clone of this custom block, ensuring
-     * interactions, collisions, and summoners are cloned.
+     * interactions, collisions, summoners and the item are cloned.
      *
      * @return a new {@link BDCAbstractCustomBlock} with the same configuration
      */
@@ -251,7 +251,7 @@ public class BDCAbstractCustomBlock implements AbstractCustomBlock {
                 DeepCloneable.tryClone(this.displaySummoner),
                 clonedConfiguredInteractions,
                 clonedConfiguredCollisions,
-                this.item,
+                this.item == null ? null : this.item.clone(),
                 this.centralMaterial,
                 this.sidesCount,
                 this.permissions,

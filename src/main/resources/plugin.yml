@@ -76,7 +76,7 @@ permissions:
     description: Allows players to use all BlockDisplayCreator commands
     default: op
     children:
-      bdc.command.custom-block: true
+      bdc.command.custom-block.*: true
       bdc.command.reload: true
       bdc.command.import: true
       bdc.command.animation: true
