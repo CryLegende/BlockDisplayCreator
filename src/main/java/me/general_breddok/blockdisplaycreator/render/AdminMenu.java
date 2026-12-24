@@ -1299,7 +1299,9 @@ public final class AdminMenu implements Listener {
     @Nullable
     private static Double number(String text) {
         try {
-            return Double.parseDouble(text.trim().replace(',', '.'));
+            double number = Double.parseDouble(text.trim().replace(',', '.'));
+            // NaN and Infinity are numbers to Java
+            return Double.isFinite(number) ? Double.valueOf(number) : null;
         } catch (NumberFormatException e) {
             return null;
         }

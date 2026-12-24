@@ -10,10 +10,12 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.block.data.BlockData;
 import org.bukkit.block.data.type.Snow;
 import org.bukkit.util.BoundingBox;
 import org.jetbrains.annotations.NotNull;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -126,6 +128,26 @@ public class WorldSelection extends BoundingBox {
             ephemeralMaterials.add(Material.valueOf("LEAF_LITTER"));
             ephemeralMaterials.add(Material.valueOf("SHORT_DRY_GRASS"));
             ephemeralMaterials.add(Material.valueOf("TALL_DRY_GRASS"));
+        }
+
+        addReplaceableMaterials();
+    }
+
+    /**
+     * Adds what the game itself lets a block be placed over, on the servers that tell: what a new version brings needs no
+     * new line above. Snow is left to {@link #isSingleLayerSnow}: only one layer of it gives way.
+     */
+    private static void addReplaceableMaterials() {
+        try {
+            Method replaceable = BlockData.class.getMethod("isReplaceable");
+            for (Material material : Material.values()) {
+                if (!material.name().startsWith("LEGACY_") && material.isBlock() && material != Material.SNOW
+                        && Boolean.TRUE.equals(replaceable.invoke(material.createBlockData()))) {
+                    ephemeralMaterials.add(material);
+                }
+            }
+        } catch (ReflectiveOperationException e) {
+            // an older server: the list above
         }
     }
 
