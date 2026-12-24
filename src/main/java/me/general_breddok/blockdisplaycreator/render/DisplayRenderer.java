@@ -49,7 +49,6 @@ import java.util.LinkedHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
@@ -2249,7 +2248,7 @@ public final class DisplayRenderer implements Listener {
         }
         // a model whose file says what it said stays, and its blocks with it: they are not even sent again
         boolean active = isActive();
-        this.models.keySet().removeIf(name -> !active || !Objects.equals(print(name), this.modelPrints.get(name)));
+        this.models.keySet().removeIf(name -> !active || !unchanged(name));
         this.modelPrints.keySet().retainAll(this.models.keySet());
         this.unavailableModels.clear();
         this.reportedModels.clear();
@@ -2315,6 +2314,14 @@ public final class DisplayRenderer implements Listener {
         if (active && this.plugin.getIslandDecorations() != null) {
             this.toRead.addAll(this.plugin.getIslandDecorations().placedNames());
         }
+    }
+
+    /**
+     * Whether the file of a custom block says what it said when its model was read; false when it cannot be told.
+     */
+    private boolean unchanged(String name) {
+        String print = print(name);
+        return print != null && print.equals(this.modelPrints.get(name));
     }
 
     /**
