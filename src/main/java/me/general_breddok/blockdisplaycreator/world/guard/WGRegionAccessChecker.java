@@ -27,11 +27,8 @@ public class WGRegionAccessChecker {
      * reads it (priorities, parents, region groups, the global region), and the default of the flag when no
      * region sets it: interact-cb is allowed by default, place-cb and break-cb are not.
      */
-    public boolean checkRegionAccess(@NotNull Location location, StateFlag flag, Player player) {
+    public boolean checkRegionAccess(@NotNull Location location, @NotNull StateFlag flag, Player player) {
         if (location.getWorld() == null || player == null)
-            return true;
-
-        if (flag == null)
             return true;
 
         ApplicableRegionSet regions = WorldGuard.getInstance().getPlatform().getRegionContainer()

@@ -129,7 +129,8 @@ public class BDCDependentPluginsManager {
     }
 
     /**
-     * Registers custom flags for SuperiorSkyblock2 islands (if available).
+     * Registers custom flags for SuperiorSkyblock2 islands (if available): when it starts, after this plugin, or at once
+     * when it already runs (this plugin loaded again).
      */
     public void registerSkyblockFlags() {
         if (this.isSuperiorSkyblockAvailable()) {

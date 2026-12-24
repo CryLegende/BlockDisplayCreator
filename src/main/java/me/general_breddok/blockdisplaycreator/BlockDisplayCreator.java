@@ -261,6 +261,9 @@ public final class BlockDisplayCreator extends JavaPlugin {
         pluginManager.registerEvents(new ItemRefreshListener(), this);
         if (this.dependentPluginsManager.isSuperiorSkyblockAvailable()) {
             pluginManager.registerEvents(new SuperiorSkyblockPluginInitializeListener(), this);
+            if (this.dependentPluginsManager.getSuperiorSkyblock().isEnabled()) {
+                this.dependentPluginsManager.registerSkyblockFlags();
+            }
             if (this.displayRenderer != null) {
                 pluginManager.registerEvents(new SuperiorSkyblockChunkResetListener(this.displayRenderer), this);
             }

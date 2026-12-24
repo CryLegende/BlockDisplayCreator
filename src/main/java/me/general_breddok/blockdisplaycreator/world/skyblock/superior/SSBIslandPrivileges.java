@@ -12,12 +12,22 @@ public class SSBIslandPrivileges {
     public static IslandPrivilege INTERACT_CB;
 
     public void registerFlags() {
-        IslandPrivilege.register("PLACE_CB");
-        IslandPrivilege.register("BREAK_CB");
-        IslandPrivilege.register("INTERACT_CB");
+        PLACE_CB = privilege("PLACE_CB");
+        BREAK_CB = privilege("BREAK_CB");
+        INTERACT_CB = privilege("INTERACT_CB");
+    }
 
-        PLACE_CB = IslandPrivilege.getByName("PLACE_CB");
-        BREAK_CB = IslandPrivilege.getByName("BREAK_CB");
-        INTERACT_CB = IslandPrivilege.getByName("INTERACT_CB");
+    /**
+     * A privilege of this plugin: the one SuperiorSkyblock2 already has when the plugin is loaded again while the server
+     * runs, since the islands keep their choices with it.
+     */
+    private static IslandPrivilege privilege(String name) {
+        for (IslandPrivilege known : IslandPrivilege.values()) {
+            if (name.equalsIgnoreCase(known.getName())) {
+                return known;
+            }
+        }
+        IslandPrivilege.register(name);
+        return IslandPrivilege.getByName(name);
     }
 }
