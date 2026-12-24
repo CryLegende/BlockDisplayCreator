@@ -8,10 +8,10 @@ import me.general_breddok.blockdisplaycreator.commandparser.CommandLine;
 import me.general_breddok.blockdisplaycreator.commandparser.MCCommandLine;
 import me.general_breddok.blockdisplaycreator.placeholder.universal.UniversalPlaceholder;
 import me.general_breddok.blockdisplaycreator.util.ChatUtil;
+import me.general_breddok.blockdisplaycreator.util.TemporaryPermissions;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
-import java.util.ArrayList;
 import java.util.List;
 
 @Getter
@@ -26,31 +26,15 @@ public class CommandBundleDta implements CommandBundle {
 
     @Override
     public void execute(CommandSender sender, UniversalPlaceholder<?>... placeholders) {
-        if (sender == null) {
+        if (sender == null || this.commands.isEmpty()) {
             return;
         }
 
-        if (this.commands.isEmpty()) {
-            return;
-        }
+        TemporaryPermissions.with(BlockDisplayCreator.getInstance(), sender, this.grantedCommandPermissions, () -> run(sender, placeholders));
+    }
 
-        List<String> disablePermissions = new ArrayList<>();
-
-        if (!this.grantedCommandPermissions.isEmpty()) {
-            for (String grantedPermission : this.grantedCommandPermissions) {
-                if (!sender.hasPermission(grantedPermission)) {
-                    disablePermissions.add(grantedPermission);
-                    sender.addAttachment(BlockDisplayCreator.getInstance(), grantedPermission, true);
-                }
-            }
-        }
-
-
-        Player player = null;
-        if (sender instanceof Player) {
-            player = (Player) sender;
-        }
-
+    private void run(CommandSender sender, UniversalPlaceholder<?>... placeholders) {
+        Player player = sender instanceof Player online ? online : null;
 
         for (CommandLine command : this.commands) {
             if (command instanceof MCCommandLine mcl) {
@@ -61,13 +45,6 @@ public class CommandBundleDta implements CommandBundle {
                 command.execute(sender, placeholders);
             } else {
                 command.execute(ChatUtil.CONSOLE, placeholders);
-            }
-        }
-
-
-        if (!disablePermissions.isEmpty()) {
-            for (String disablePermission : disablePermissions) {
-                sender.addAttachment(BlockDisplayCreator.getInstance(), disablePermission, false);
             }
         }
     }

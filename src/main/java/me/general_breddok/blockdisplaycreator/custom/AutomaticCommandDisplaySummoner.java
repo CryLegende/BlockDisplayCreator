@@ -16,8 +16,9 @@ import me.general_breddok.blockdisplaycreator.permission.DefaultPermissions;
 import me.general_breddok.blockdisplaycreator.rotation.DirectedVector;
 import me.general_breddok.blockdisplaycreator.util.LocationUtil;
 import me.general_breddok.blockdisplaycreator.util.OperationUtil;
+import me.general_breddok.blockdisplaycreator.util.SilentCommands;
+import me.general_breddok.blockdisplaycreator.util.TemporaryPermissions;
 import me.general_breddok.blockdisplaycreator.world.TransformationBuilder;
-import org.bukkit.GameRule;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Display;
@@ -58,23 +59,9 @@ public class AutomaticCommandDisplaySummoner implements CommandSummoner<Display>
             return List.of();
         }
 
-        boolean summonPermission = commandSender.hasPermission(DefaultPermissions.Vanilla.Command.SUMMON);
-        boolean functionPermission = commandSender.hasPermission(DefaultPermissions.Vanilla.Command.FUNCTION);
-
-        boolean cmdFeedback = world.getGameRuleValue(GameRule.SEND_COMMAND_FEEDBACK);
-        boolean logAdminCommands = world.getGameRuleValue(GameRule.LOG_ADMIN_COMMANDS);
-
-        giveCommandPermissions(commandSender);
-        world.setGameRule(GameRule.SEND_COMMAND_FEEDBACK, false);
-        world.setGameRule(GameRule.LOG_ADMIN_COMMANDS, false);
-
-        executeDisplayCommands(commands, commandSender);
-
-        commandSender.addAttachment(BlockDisplayCreator.getInstance(), DefaultPermissions.Vanilla.Command.SUMMON, summonPermission);
-        commandSender.addAttachment(BlockDisplayCreator.getInstance(), DefaultPermissions.Vanilla.Command.FUNCTION, functionPermission);
-        world.setGameRule(GameRule.SEND_COMMAND_FEEDBACK, cmdFeedback);
-        world.setGameRule(GameRule.LOG_ADMIN_COMMANDS, logAdminCommands);
-
+        TemporaryPermissions.with(BlockDisplayCreator.getInstance(), commandSender,
+                List.of(DefaultPermissions.Vanilla.Command.SUMMON, DefaultPermissions.Vanilla.Command.FUNCTION),
+                () -> SilentCommands.run(world, () -> executeDisplayCommands(this.commands, commandSender)));
 
         return LocationUtil.getEntities(location, entity -> {
                     if (entity instanceof Display display) {
@@ -114,11 +101,6 @@ public class AutomaticCommandDisplaySummoner implements CommandSummoner<Display>
 
     private void executeDisplayCommands(List<CommandLine> displayCommand, Entity commandSender) {
         displayCommand.forEach(command -> command.execute(commandSender));
-    }
-
-    private void giveCommandPermissions(Entity commandSender) {
-        commandSender.addAttachment(BlockDisplayCreator.getInstance(), DefaultPermissions.Vanilla.Command.SUMMON, true);
-        commandSender.addAttachment(BlockDisplayCreator.getInstance(), DefaultPermissions.Vanilla.Command.FUNCTION, true);
     }
 
     @Override

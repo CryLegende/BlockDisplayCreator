@@ -1192,21 +1192,14 @@ final class DisplayModel {
      */
     private static List<Display> summon(AbstractCustomBlock definition, List<String[]> summonTexts, Location location, Interaction sender) {
         World world = location.getWorld();
-        Boolean feedback = world.getGameRuleValue(org.bukkit.GameRule.SEND_COMMAND_FEEDBACK);
-        Boolean logged = world.getGameRuleValue(org.bukkit.GameRule.LOG_ADMIN_COMMANDS);
-        sender.addAttachment(me.general_breddok.blockdisplaycreator.BlockDisplayCreator.getInstance(),
-                me.general_breddok.blockdisplaycreator.permission.DefaultPermissions.Vanilla.Command.SUMMON, true);
-        world.setGameRule(org.bukkit.GameRule.SEND_COMMAND_FEEDBACK, false);
-        world.setGameRule(org.bukkit.GameRule.LOG_ADMIN_COMMANDS, false);
-        try {
-            String at = " " + location.getX() + " " + location.getY() + " " + location.getZ() + " ";
-            for (String[] text : summonTexts) {
-                org.bukkit.Bukkit.dispatchCommand(sender, text[0] + at + text[1]);
-            }
-        } finally {
-            world.setGameRule(org.bukkit.GameRule.SEND_COMMAND_FEEDBACK, feedback == null || feedback);
-            world.setGameRule(org.bukkit.GameRule.LOG_ADMIN_COMMANDS, logged == null || logged);
-        }
+        String at = " " + location.getX() + " " + location.getY() + " " + location.getZ() + " ";
+        me.general_breddok.blockdisplaycreator.util.TemporaryPermissions.with(me.general_breddok.blockdisplaycreator.BlockDisplayCreator.getInstance(), sender,
+                List.of(me.general_breddok.blockdisplaycreator.permission.DefaultPermissions.Vanilla.Command.SUMMON),
+                () -> me.general_breddok.blockdisplaycreator.util.SilentCommands.run(world, () -> {
+                    for (String[] text : summonTexts) {
+                        org.bukkit.Bukkit.dispatchCommand(sender, text[0] + at + text[1]);
+                    }
+                }));
         DirectedVector translation = definition.getDisplaySummoner() instanceof TranslationVectorAdjustable adjustable ? adjustable.getTranslation() : null;
         List<Display> displays = new ArrayList<>();
         for (Entity entity : world.getNearbyEntities(location, 0.01, 0.01, 0.01, entity -> entity instanceof Display)) {
