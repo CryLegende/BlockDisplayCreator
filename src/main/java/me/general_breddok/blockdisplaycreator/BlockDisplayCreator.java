@@ -385,6 +385,9 @@ public final class BlockDisplayCreator extends JavaPlugin {
             if (this.displayRepairListener != null) {
                 this.displayRepairListener.invalidate();
             }
+            if (this.islandDecorations != null) {
+                this.islandDecorations.filesRead();
+            }
             if (this.displayRenderer != null) {
                 this.displayRenderer.reload();
             }

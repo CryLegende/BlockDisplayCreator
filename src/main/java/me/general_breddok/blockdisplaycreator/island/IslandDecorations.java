@@ -168,6 +168,13 @@ public final class IslandDecorations implements Listener {
     }
 
     /**
+     * Forgets what was worked out from the files of the custom blocks: they have just been read again.
+     */
+    public void filesRead() {
+        this.counted = Counted.NONE;
+    }
+
+    /**
      * The names of the custom blocks that count as decorations: those whose file is in a folder not left out.
      */
     Set<String> countedNames() {

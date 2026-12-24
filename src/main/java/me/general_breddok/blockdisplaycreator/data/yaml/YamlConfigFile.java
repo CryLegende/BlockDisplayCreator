@@ -184,9 +184,7 @@ public class YamlConfigFile extends CachedFile implements ConfigurationSection {
         } catch (InvalidConfigurationException | RuntimeException e) {
             throw new InvalidFileFormatException(problem(String.valueOf(e.getMessage())), e);
         }
-        // a text stays on one line of the file when it is written, however long
-        read.options().width(Integer.MAX_VALUE);
-        return read;
+        return withoutNodes(read);
     }
 
     /**
@@ -210,6 +208,33 @@ public class YamlConfigFile extends CachedFile implements ConfigurationSection {
     }
 
     private static final Pattern PLACE = Pattern.compile("(?m)^\\s*in '[^']*', line (\\d+), column \\d+:?");
+
+    /**
+     * A copy of a configuration just read. What reads a file keeps every node of its text for as long as it lives:
+     * for the hundreds of files of the custom blocks, several times the size of what they hold.
+     */
+    @NotNull
+    private static YamlConfiguration withoutNodes(@NotNull YamlConfiguration read) {
+        YamlConfiguration copy = new YamlConfiguration();
+        copy.options().setHeader(read.options().getHeader());
+        copy.options().setFooter(read.options().getFooter());
+        // a text stays on one line of the file when it is written, however long
+        copy.options().width(Integer.MAX_VALUE);
+        copy(read, copy);
+        return copy;
+    }
+
+    private static void copy(@NotNull ConfigurationSection from, @NotNull ConfigurationSection to) {
+        for (String key : from.getKeys(false)) {
+            if (from.get(key) instanceof ConfigurationSection section) {
+                copy(section, to.createSection(key));
+            } else {
+                to.set(key, from.get(key));
+            }
+            to.setComments(key, from.getComments(key));
+            to.setInlineComments(key, from.getInlineComments(key));
+        }
+    }
 
     /**
      * {@inheritDoc}
