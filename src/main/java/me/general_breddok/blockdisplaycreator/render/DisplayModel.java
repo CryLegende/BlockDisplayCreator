@@ -697,6 +697,12 @@ final class DisplayModel {
                 display.remove();
             }
         }
+        // the root of a summon command is an empty block that carries the others
+        long parts = elements.size() - (summonTexts == null ? 1 : summonTexts.size());
+        long drawn = elements.stream().filter(Element::drawn).count();
+        if (drawn * 2 < parts) {
+            problems.add("only " + drawn + " of its " + parts + " parts draw something: this version of Minecraft no longer reads its spawn-command as it is written");
+        }
         List<DisplayAnimation> read = elements.isEmpty() ? List.of() : List.copyOf(DisplayAnimation.read(animations, elements, nms, problems));
         LookAt look = null;
         if (lookAt != null && !elements.isEmpty()) {

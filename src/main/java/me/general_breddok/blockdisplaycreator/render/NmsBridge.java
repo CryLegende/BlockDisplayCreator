@@ -24,8 +24,8 @@ import org.joml.Vector3f;
  * The few server internals needed to show display entities to players without the entities existing on the
  * server: reading the synced data of an entity, building the spawn, data and removal packets, sending them.
  * <p>
- * Everything is looked up once, by its Mojang name. On a server where one of them is missing, {@link #create()}
- * fails and custom blocks keep their real entities.
+ * Everything is looked up once, by its Mojang name. On a server where what every model needs is missing,
+ * {@link #create()} fails; what only some of them need is told by {@link #losses()}, and left out.
  */
 final class NmsBridge {
 
@@ -52,9 +52,9 @@ final class NmsBridge {
      */
     private final Moves moves;
     /**
-     * Why {@link #moves} is missing, when it is.
+     * What this server names otherwise, and what is not shown for it, one line each.
      */
-    private final Throwable movesFailure;
+    private final List<String> losses = new java.util.ArrayList<>();
     /**
      * Reads where an entity stands without creating anything, or null on a server that names it otherwise: the
      * Bukkit locations are read instead.
@@ -110,21 +110,21 @@ final class NmsBridge {
         Poses poses;
         try {
             poses = new Poses(type.getDeclaringClass().getClassLoader());
-        } catch (ReflectiveOperationException | RuntimeException e) {
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             poses = null;
+            this.losses.add("models stand still at the size of their file: no animation, no turn towards the players (" + e + ")");
         }
         this.poses = poses;
 
         Moves moves;
-        Throwable failure = null;
         try {
             moves = new Moves(lookup, packets, vec3, this.noMovement, type.getDeclaringClass().getClassLoader());
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             moves = null;
-            failure = e;
+            this.losses.add("nobody can move custom blocks with the gizmo nor see them before placing them, and models that move as a whole or spin stay in place ("
+                    + e + ")");
         }
         this.moves = moves;
-        this.movesFailure = failure;
 
         Positions positions;
         try {
@@ -139,6 +139,7 @@ final class NmsBridge {
             riders = new Passengers(packets, type.getDeclaringClass().getClassLoader());
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             riders = null;
+            this.losses.add("models that move as a whole (root) stay in place (" + e + ")");
         }
         this.passengers = riders;
 
@@ -148,6 +149,7 @@ final class NmsBridge {
                     MethodType.methodType(void.class, int.class, byte.class, byte.class, boolean.class));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             rotation = null;
+            this.losses.add("the parts that spin stay still (" + e + ")");
         }
         this.newRotation = rotation;
 
@@ -433,10 +435,10 @@ final class NmsBridge {
     }
 
     /**
-     * Why custom blocks cannot be moved on this server, or null when they can.
+     * What models lose on this server, one line each: empty on the ones this plugin was made for.
      */
-    Throwable movesFailure() {
-        return this.movesFailure;
+    List<String> losses() {
+        return this.losses;
     }
 
     /**

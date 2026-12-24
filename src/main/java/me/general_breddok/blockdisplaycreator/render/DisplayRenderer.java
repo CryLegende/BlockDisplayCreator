@@ -516,12 +516,16 @@ public final class DisplayRenderer implements Listener {
                 renderer.preview = new PlacementPreview(plugin, renderer, renderer.nms);
                 Bukkit.getPluginManager().registerEvents(renderer.preview, plugin);
                 Bukkit.getScheduler().runTaskTimer(plugin, renderer.preview::tick, 1L, 1L);
-            } else {
-                plugin.getLogger().warning("Operators cannot move custom blocks on this server: " + renderer.nms.movesFailure());
+            }
+            for (String loss : renderer.nms.losses()) {
+                plugin.getLogger().severe("This version of Minecraft (" + Bukkit.getBukkitVersion() + ") changed something the plugin uses: " + loss
+                        + ". A version of the plugin made for it is needed.");
             }
             return renderer;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            plugin.getLogger().warning("Custom blocks keep their real display entities on this server: " + e);
+            plugin.getLogger().log(Level.SEVERE, "This version of Minecraft (" + Bukkit.getBukkitVersion() + ") changed what the models are shown with:"
+                    + " the custom blocks already placed are INVISIBLE, and those placed now use real entities. Nothing of them is lost: they"
+                    + " are back with a version of the plugin made for it.", e);
             return null;
         }
     }
@@ -1439,11 +1443,13 @@ public final class DisplayRenderer implements Listener {
         if (!this.readingSoon.add(name) || !this.plugin.isEnabled()) {
             return;
         }
+        // a task of the server starts outside any command: the model is read there even where that cannot be told
         Bukkit.getScheduler().runTask(this.plugin, () -> {
             synchronized (this) {
                 this.readingSoon.remove(name);
-                if (isActive() && !this.nms.inCommand()) {
-                    modelFor(name, null);
+                Chunk chunk = isActive() ? someLoadedChunk() : null;
+                if (chunk != null) {
+                    model(name, chunk.getWorld(), chunk.getX(), chunk.getZ());
                 }
             }
         });
