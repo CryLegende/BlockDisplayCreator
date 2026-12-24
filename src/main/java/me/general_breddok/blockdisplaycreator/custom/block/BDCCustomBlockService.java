@@ -281,34 +281,22 @@ public class BDCCustomBlockService implements CustomBlockService {
         // the whole state (waterlogged, light level...), to put the block back exactly as it was if nothing is placed
         BlockData originalData = block.getBlockData();
 
-        // Check if a solid material is present at the location
-        if (!(WorldSelection.isEphemeral(originalMaterial) || WorldSelection.isSingleLayerSnow(block))) {
-            // If the option is set, break the solid material, otherwise throw an error
-            if (breakSolidMaterial) {
-                block.setType(centralMaterial);
-            } else {
-                throw new IllegalArgumentException(locationPlaceholder.apply(StringMessagesValue.CUSTOM_BLOCK_PLACE_FAIL_REASON_SOLID_BLOCK));
-            }
-        } else {
-            // Set the central block to the required material
-            block.setType(centralMaterial);
+        // Check if a solid material is present at the location, to be broken only if the option is set
+        if (!(WorldSelection.isEphemeral(originalMaterial) || WorldSelection.isSingleLayerSnow(block)) && !breakSolidMaterial) {
+            throw new IllegalArgumentException(locationPlaceholder.apply(StringMessagesValue.CUSTOM_BLOCK_PLACE_FAIL_REASON_SOLID_BLOCK));
         }
 
-
-        // Check if a custom block is already present at the location
+        // Check if a custom block is already present at the location, to be broken only if the option is set. When it
+        // stays (a plugin may refuse the break: a machine in use, for example), nothing of it has been touched
         if (this.isCustomBlockOnLocation(location)) {
-            // If the option is set, break the existing custom block, otherwise throw an error
-            if (replaceCustomBlock) {
-                if (!this.breakBlock(this.getCustomBlock(location), player)) {
-                    // A plugin refused the break (a machine in use, for example): the block stays as it was and
-                    // nothing is placed over it, otherwise its data would be overwritten under its own entities
-                    block.setBlockData(originalData, false);
-                    throw new IllegalArgumentException(locationPlaceholder.apply(StringMessagesValue.CUSTOM_BLOCK_PLACE_FAIL_REASON_CUSTOM_BLOCK_PRESENT));
-                }
-            } else {
+            CustomBlock present = replaceCustomBlock ? this.getCustomBlock(location) : null;
+            if (present == null || !this.breakBlock(present, player)) {
                 throw new IllegalArgumentException(locationPlaceholder.apply(StringMessagesValue.CUSTOM_BLOCK_PLACE_FAIL_REASON_CUSTOM_BLOCK_PRESENT));
             }
         }
+
+        // Set the central block to the required material
+        block.setType(centralMaterial);
 
 
         List<UUID> displayVehicleUuids = new ArrayList<>();
@@ -338,6 +326,7 @@ public class BDCCustomBlockService implements CustomBlockService {
 
         // Trigger the custom block place event and handle cancellation
         if (!triggerCustomBlockPlaceEvent(rawCustomBlock, player, customBlockData)) {
+            block.setBlockData(originalData, false);
             return null;
         }
 
@@ -404,6 +393,14 @@ public class BDCCustomBlockService implements CustomBlockService {
             }
         }
 
+        // Create custom block data instance for clearing later
+        CustomBlockData customBlockData = new CustomBlockData(location.getBlock(), BlockDisplayCreator.getInstance());
+
+        // Trigger the custom block break event and handle cancellation
+        if (!triggerCustomBlockBreakEvent(customBlock, player)) {
+            return false;
+        }
+
         // Execute break commands if any are set (before the block is actually broken)
         CustomBlockStageSettings stageSettings = customBlock.getStageSettings();
         if (stageSettings != null) {
@@ -411,14 +408,6 @@ public class BDCCustomBlockService implements CustomBlockService {
             if (breakCommandBundle != null) {
                 breakCommandBundle.execute(player, new CustomBlockPlaceholder[]{new CustomBlockPlaceholder(customBlock)});
             }
-        }
-
-        // Create custom block data instance for clearing later
-        CustomBlockData customBlockData = new CustomBlockData(location.getBlock(), BlockDisplayCreator.getInstance());
-
-        // Trigger the custom block break event and handle cancellation
-        if (!triggerCustomBlockBreakEvent(customBlock, player)) {
-            return false;
         }
 
         // where the block really stands: an operator may have moved it from where it was placed
@@ -432,17 +421,13 @@ public class BDCCustomBlockService implements CustomBlockService {
         customBlock.getDisplays().forEach(Entity::remove);
         removeStrayDisplays(location, customBlock.getName());
         customBlock.getInteractions().forEach(Entity::remove);
-        customBlock.getCollisions().forEach(collision -> {
-            Entity vehicle = collision.getVehicle();
-            collision.remove();
+        customBlock.getCollisions().forEach(BDCCustomBlockService::removeCollision);
 
-            if (vehicle != null) {
-                vehicle.remove();
-            }
-        });
-
-        // Set the block to air to "break" it
-        location.getBlock().setType(Material.AIR);
+        // Set the block to air to "break" it, unless a player has put a block of his own where the custom block leaves
+        // the place free
+        if (isCentralBlock(location.getBlock().getType(), customBlock.getCentralMaterial())) {
+            location.getBlock().setType(Material.AIR);
+        }
 
         // Clear all custom block data from the block
         clearCustomBlockData(customBlockData);
@@ -478,6 +463,29 @@ public class BDCCustomBlockService implements CustomBlockService {
         }
 
         return true;
+    }
+
+    /**
+     * Whether the block standing where a custom block is placed is its own central block, rather than one a player put
+     * there since: most custom blocks have an empty central block, and leave the place free. What no player can place
+     * nor break (a barrier, a light) is always theirs, whatever their file says now.
+     *
+     * @param centralMaterial the central block their file gives them, null when it is gone
+     */
+    public static boolean isCentralBlock(@NotNull Material standing, @Nullable Material centralMaterial) {
+        return standing == centralMaterial || standing.getHardness() < 0;
+    }
+
+    /**
+     * Removes a collision and the interaction it rides.
+     */
+    private static void removeCollision(Shulker collision) {
+        Entity vehicle = collision.getVehicle();
+        collision.remove();
+
+        if (vehicle != null) {
+            vehicle.remove();
+        }
     }
 
     /**
@@ -1239,9 +1247,8 @@ public class BDCCustomBlockService implements CustomBlockService {
         if (!EventUtil.call(customBlockPlaceEvent)) {
             customBlock.getDisplays().forEach(Entity::remove);
             customBlock.getInteractions().forEach(Entity::remove);
-            customBlock.getCollisions().forEach(Entity::remove);
+            customBlock.getCollisions().forEach(BDCCustomBlockService::removeCollision);
             clearCustomBlockData(customBlockData);
-            customBlock.getLocation().getBlock().setType(Material.AIR);
             return false;
         }
         return true;

@@ -4,6 +4,8 @@ import com.jeff_media.customblockdata.CustomBlockData;
 import me.general_breddok.blockdisplaycreator.BlockDisplayCreator;
 import me.general_breddok.blockdisplaycreator.common.BDCDependentPluginsManager;
 import me.general_breddok.blockdisplaycreator.common.DeprecatedFeatureAdapter;
+import me.general_breddok.blockdisplaycreator.custom.block.AbstractCustomBlock;
+import me.general_breddok.blockdisplaycreator.custom.block.BDCCustomBlockService;
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlock;
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockKey;
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockPermissions;
@@ -44,6 +46,12 @@ public class BlockBreakListener implements Listener {
 
         if (blockName == null)
             return;
+
+        AbstractCustomBlock definition = serviceOf(block, this.serviceManager).getStorage().getAbstractCustomBlock(blockName);
+        if (!BDCCustomBlockService.isCentralBlock(block.getType(), definition == null ? null : definition.getCentralMaterial())) {
+            // a block of his own, put where the custom block leaves the place free: it alone is broken, as any block
+            return;
+        }
 
         CustomBlock customBlock = allowed(player, block, blockName, this.serviceManager);
         if (customBlock == null) {
