@@ -2657,7 +2657,14 @@ public final class DisplayRenderer implements Listener {
         }
         if (this.tick % VIEWER_PERIOD == 0) {
             for (Player player : Bukkit.getOnlinePlayers()) {
-                update(player);
+                try {
+                    update(player);
+                } catch (RuntimeException | LinkageError e) {
+                    // the other players still get the blocks around them; said once, it would come back
+                    if (this.reportedModels.add("update " + e)) {
+                        this.plugin.getLogger().log(Level.WARNING, "Could not send " + player.getName() + " the custom blocks around him", e);
+                    }
+                }
             }
             this.placesNanos += System.nanoTime() - animated;
         }
@@ -4420,55 +4427,96 @@ public final class DisplayRenderer implements Listener {
         if (!this.privatePlays.isEmpty()) {
             animatePrivate();
         }
+        // an error of one model does not stop the others
         for (PlacedDisplay placed : this.spinning) {
-            Spin spin = placed.model.spin;
-            if (spin != null && this.tick % spin.step == 0 && !placed.viewers.isEmpty()) {
-                // where the spin has them in a step: the clients glide there meanwhile
-                Object packet = placed.spinPacket(this.nms, spin.angle((long) this.tick + spin.step));
-                for (Viewer viewer : placed.viewers) {
-                    this.nms.send(viewer.player, packet);
-                }
+            try {
+                spin(placed);
+            } catch (RuntimeException e) {
+                failed(placed, e);
             }
         }
         for (PlacedDisplay placed : this.looping) {
-            List<DisplayAnimation> animations = placed.model.animations;
-            for (int i = 0; i < animations.size(); i++) {
-                DisplayAnimation animation = animations.get(i);
-                if (animation.trigger == DisplayAnimation.Trigger.LOOP) {
-                    play(placed, i, animation, animation.startingAt[this.tick % animation.duration]);
-                    sound(placed, animation, this.tick % animation.duration);
-                    sparks(placed, i, animation, this.tick % animation.duration, null);
-                }
+            try {
+                loop(placed);
+            } catch (RuntimeException e) {
+                failed(placed, e);
             }
         }
         for (Iterator<PlacedDisplay> iterator = this.playing.iterator(); iterator.hasNext(); ) {
             PlacedDisplay placed = iterator.next();
-            List<DisplayAnimation> animations = placed.model.animations;
             boolean active = false;
-            for (int i = 0; i < animations.size() && i < placed.startedAt.length; i++) {
-                if (placed.startedAt[i] < 0) {
-                    continue;
-                }
-                DisplayAnimation animation = animations.get(i);
-                int elapsed = this.tick - placed.startedAt[i];
-                if (elapsed >= 0 && elapsed <= animation.duration) {
-                    play(placed, i, animation, animation.startingAt[elapsed]);
-                    sound(placed, animation, elapsed);
-                    sparks(placed, i, animation, elapsed, null);
-                }
-                if (elapsed >= animation.duration) {
-                    placed.startedAt[i] = -1;
-                    placed.publicStamp++;
-                    // the parts it took from the loops go back to them
-                    rejoinLoops(placed, i);
-                } else {
-                    active = true;
-                }
+            try {
+                active = playStarted(placed);
+            } catch (RuntimeException e) {
+                failed(placed, e);
+                java.util.Arrays.fill(placed.startedAt, -1);
+                placed.publicStamp++;
             }
             if (!active) {
                 iterator.remove();
             }
         }
+    }
+
+    /**
+     * Said once a model: it would come back every tick.
+     */
+    private void failed(PlacedDisplay placed, RuntimeException e) {
+        if (this.reportedModels.add("animate " + placed.modelName)) {
+            this.plugin.getLogger().log(Level.WARNING, "Could not animate the custom block " + placed.modelName, e);
+        }
+    }
+
+    private void spin(PlacedDisplay placed) {
+        Spin spin = placed.model.spin;
+        if (spin != null && this.tick % spin.step == 0 && !placed.viewers.isEmpty()) {
+            // where the spin has them in a step: the clients glide there meanwhile
+            Object packet = placed.spinPacket(this.nms, spin.angle((long) this.tick + spin.step));
+            for (Viewer viewer : placed.viewers) {
+                this.nms.send(viewer.player, packet);
+            }
+        }
+    }
+
+    private void loop(PlacedDisplay placed) {
+        List<DisplayAnimation> animations = placed.model.animations;
+        for (int i = 0; i < animations.size(); i++) {
+            DisplayAnimation animation = animations.get(i);
+            if (animation.trigger == DisplayAnimation.Trigger.LOOP) {
+                play(placed, i, animation, animation.startingAt[this.tick % animation.duration]);
+                sound(placed, animation, this.tick % animation.duration);
+                sparks(placed, i, animation, this.tick % animation.duration, null);
+            }
+        }
+    }
+
+    /**
+     * @return whether an animation of the block, started for everyone, still plays
+     */
+    private boolean playStarted(PlacedDisplay placed) {
+        List<DisplayAnimation> animations = placed.model.animations;
+        boolean active = false;
+        for (int i = 0; i < animations.size() && i < placed.startedAt.length; i++) {
+            if (placed.startedAt[i] < 0) {
+                continue;
+            }
+            DisplayAnimation animation = animations.get(i);
+            int elapsed = this.tick - placed.startedAt[i];
+            if (elapsed >= 0 && elapsed <= animation.duration) {
+                play(placed, i, animation, animation.startingAt[elapsed]);
+                sound(placed, animation, elapsed);
+                sparks(placed, i, animation, elapsed, null);
+            }
+            if (elapsed >= animation.duration) {
+                placed.startedAt[i] = -1;
+                placed.publicStamp++;
+                // the parts it took from the loops go back to them
+                rejoinLoops(placed, i);
+            } else {
+                active = true;
+            }
+        }
+        return active;
     }
 
     /**
