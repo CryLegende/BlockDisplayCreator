@@ -50,7 +50,7 @@ public class BlockDisplayCreatorMetrics implements PluginMetrics {
     private void registerCustomBlocksChart() {
         this.metrics.addCustomChart(new SingleLineChart(
                 "customBlocks",
-                () -> this.plugin.getCustomBlockService().getStorage().getAbstractCustomBlocks().size()
+                () -> this.plugin.getCustomBlockService().getStorage().getNames().size()
         ));
     }
 }

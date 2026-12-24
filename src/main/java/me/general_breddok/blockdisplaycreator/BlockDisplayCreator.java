@@ -44,7 +44,6 @@ import me.general_breddok.blockdisplaycreator.service.CustomBlockServiceManager;
 import me.general_breddok.blockdisplaycreator.service.ServiceManager;
 import me.general_breddok.blockdisplaycreator.sound.SimplePlayableSound;
 import me.general_breddok.blockdisplaycreator.util.ChatUtil;
-import me.general_breddok.blockdisplaycreator.version.BDCUpdateChecker;
 import me.general_breddok.blockdisplaycreator.version.VersionManager;
 import me.general_breddok.blockdisplaycreator.listener.world.DisplayRepairListener;
 import org.bukkit.configuration.file.FileConfiguration;
@@ -62,6 +61,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.logging.Level;
 
 /**
  * Main entry point of the BlockDisplayCreator plugin.
@@ -185,8 +185,7 @@ public final class BlockDisplayCreator extends JavaPlugin {
      *   <li>Registers all data adapters and event listeners.</li>
      *   <li>Loads and reloads configuration files (config.yml, messages.yml,
      *       and default custom block - barrel.yml).</li>
-     *   <li>Initializes plugin metrics and performs an update check
-     *       against SpigotMC.</li>
+     *   <li>Initializes plugin metrics.</li>
      * </ul>
      * </p>
      */
@@ -236,7 +235,6 @@ public final class BlockDisplayCreator extends JavaPlugin {
         this.islandDecorations.registerPlaceholders();
 
         pluginMetrics = new BlockDisplayCreatorMetrics(this, 26735);
-        checkForUpdates();
     }
 
     /**
@@ -268,7 +266,6 @@ public final class BlockDisplayCreator extends JavaPlugin {
             }
         }
         this.dependentPluginsManager.registerPacketListener();
-        //pluginManager.registerEvents(new PrepareItemCraftListener(), this);
         this.displayRepairListener = new DisplayRepairListener(this);
         pluginManager.registerEvents(this.displayRepairListener, this);
         // custom blocks are read from their files off the main thread: entities loaded meanwhile are checked afterwards
@@ -419,18 +416,6 @@ public final class BlockDisplayCreator extends JavaPlugin {
     }
 
     /**
-     * Checks whether a newer version of the plugin is available on <a href="https://www.spigotmc.org/resources/blockdisplaycreator.114877/">SpigotMC</a>.
-     * <p>
-     * If a newer release is found, a notification message is sent to
-     * the console.
-     * </p>
-     */
-    public void checkForUpdates() {
-        BDCUpdateChecker updateChecker = new BDCUpdateChecker(this, 114877);
-        updateChecker.updateLastVersion(BDCUpdateChecker::sendNewUpdateMessage);
-    }
-
-    /**
      * Called when the plugin is disabled.
      * <p>
      * Performs clean shutdown operations, such as disabling
@@ -439,14 +424,41 @@ public final class BlockDisplayCreator extends JavaPlugin {
      */
     @Override
     public void onDisable() {
-        if (this.capi) {
-            CommandAPI.onDisable();
+        // each one on its own: what fails does not keep the next ones from being saved or taken away
+        stop("CommandAPI", () -> {
+            if (this.capi) {
+                CommandAPI.onDisable();
+            }
+        });
+        stop("the packet display", () -> {
+            if (this.displayRenderer != null) {
+                this.displayRenderer.shutdown();
+            } else if (this.islandDecorations != null && this.islandDecorations.isDirty()) {
+                this.islandDecorations.saveNow(Map.of());
+            }
+        });
+        stop("the placeholders", () -> {
+            if (this.islandDecorations != null) {
+                this.islandDecorations.unregisterPlaceholders();
+            }
+        });
+        stop("the packet listener", () -> {
+            if (this.dependentPluginsManager != null) {
+                this.dependentPluginsManager.unregisterPacketListener();
+            }
+        });
+        stop("the metrics", () -> {
+            if (this.pluginMetrics != null) {
+                this.pluginMetrics.getMetrics().shutdown();
+            }
+        });
+    }
+
+    private void stop(String what, Runnable step) {
+        try {
+            step.run();
+        } catch (RuntimeException | LinkageError e) {
+            getLogger().log(Level.WARNING, "Could not stop " + what, e);
         }
-        if (this.displayRenderer != null) {
-            this.displayRenderer.shutdown();
-        } else if (this.islandDecorations != null && this.islandDecorations.isDirty()) {
-            this.islandDecorations.saveNow(java.util.Map.of());
-        }
-        this.dependentPluginsManager.unregisterPacketListener();
     }
 }

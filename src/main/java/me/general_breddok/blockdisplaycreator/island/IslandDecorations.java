@@ -964,9 +964,24 @@ public final class IslandDecorations implements Listener {
             return;
         }
         try {
-            new DecorationPlaceholders(this, this.plugin.getDescription().getVersion()).register();
+            DecorationPlaceholders expansion = new DecorationPlaceholders(this, this.plugin.getDescription().getVersion());
+            expansion.register();
+            this.registeredPlaceholders = expansion::unregister;
         } catch (RuntimeException | LinkageError e) {
             this.plugin.getLogger().log(Level.WARNING, "Could not register the PlaceholderAPI placeholders", e);
         }
     }
+
+    /**
+     * Takes the placeholders away from PlaceholderAPI, which would keep them once the plugin has stopped.
+     */
+    public void unregisterPlaceholders() {
+        if (this.registeredPlaceholders != null) {
+            this.registeredPlaceholders.run();
+            this.registeredPlaceholders = null;
+        }
+    }
+
+    @Nullable
+    private Runnable registeredPlaceholders;
 }
