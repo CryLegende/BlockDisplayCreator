@@ -138,16 +138,24 @@ public class WorldSelection extends BoundingBox {
      * new line above. Snow is left to {@link #isSingleLayerSnow}: only one layer of it gives way.
      */
     private static void addReplaceableMaterials() {
+        Method replaceable;
         try {
-            Method replaceable = BlockData.class.getMethod("isReplaceable");
-            for (Material material : Material.values()) {
-                if (!material.name().startsWith("LEGACY_") && material.isBlock() && material != Material.SNOW
-                        && Boolean.TRUE.equals(replaceable.invoke(material.createBlockData()))) {
+            replaceable = BlockData.class.getMethod("isReplaceable");
+        } catch (NoSuchMethodException e) {
+            // an older server: the list above
+            return;
+        }
+        for (Material material : Material.values()) {
+            if (material.name().startsWith("LEGACY_") || !material.isBlock() || material == Material.SNOW) {
+                continue;
+            }
+            try {
+                if (Boolean.TRUE.equals(replaceable.invoke(material.createBlockData()))) {
                     ephemeralMaterials.add(material);
                 }
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                // a block this server does not have in play
             }
-        } catch (ReflectiveOperationException e) {
-            // an older server: the list above
         }
     }
 
