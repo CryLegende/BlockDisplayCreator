@@ -88,6 +88,9 @@ final class DisplayModel {
      * must be sent the whole frame ({@link PlacedDisplay#loopFramePacket}). A part that other animations move, turn
      * towards a player, or never leaves its rest is sent whole. Null for an animation that is no loop, and for every one
      * with {@code animation-frame-deltas: false}.
+     * <p>
+     * A frame that holds a part where the loop has already brought it sends that part nothing: {@link #HELD}, or
+     * {@link #HELD_UNEVEN}.
      */
     final byte[][][] deltas;
     /**
@@ -189,6 +192,15 @@ final class DisplayModel {
      * The interpolation duration, as a field of a frame beside those of the transformation (see {@link #deltas}).
      */
     static final int DURATION = 16;
+    /**
+     * A frame that sends a part nothing (see {@link #deltas}).
+     */
+    static final byte HELD = 0;
+    /**
+     * The same, for a frame whose duration is not the one the clients hold: one that is sent it whole nevertheless has
+     * to be sent the next one whole too.
+     */
+    static final byte HELD_UNEVEN = 32;
 
     private DisplayModel(AbstractCustomBlock definition, List<Element> elements, List<DisplayAnimation> animations, int viewDistance,
                          int viewAbove, int viewBelow, List<Condition> visibleIf, byte[] varying, LookAt lookAt, boolean[] composesLook, boolean[] carried,
@@ -394,42 +406,84 @@ final class DisplayModel {
         byte[][][] out = new byte[animations.size()][][];
         for (int a = 0; a < out.length; a++) {
             DisplayAnimation animation = animations.get(a);
-            if (animation.trigger != DisplayAnimation.Trigger.LOOP) {
-                continue;
+            if (animation.trigger == DisplayAnimation.Trigger.LOOP) {
+                out[a] = deltas(nms, animation, varying, deltaParts);
             }
-            DisplayAnimation.Frame[] frames = animation.frames;
-            // for each part, the frame and slot that last moved it: the pose before the first frame of a round
-            int[] lastFrame = new int[deltaParts.length];
-            int[] lastSlot = new int[deltaParts.length];
-            java.util.Arrays.fill(lastFrame, -1);
-            for (int f = 0; f < frames.length; f++) {
-                for (int i = 0; i < frames[f].parts().length; i++) {
-                    lastFrame[frames[f].parts()[i]] = f;
-                    lastSlot[frames[f].parts()[i]] = i;
-                }
-            }
-            byte[][] masks = new byte[frames.length][];
-            for (int f = 0; f < frames.length; f++) {
-                masks[f] = new byte[frames[f].parts().length];
-                for (int i = 0; i < masks[f].length; i++) {
-                    int part = frames[f].parts()[i];
-                    int whole = varying[part] | DURATION;
-                    int mask = whole;
-                    if (deltaParts[part]) {
-                        mask = nms.changedFields(frames[lastFrame[part]].moving()[lastSlot[part]], frames[f].moving()[i]) & whole;
-                        if ((mask & WHOLE_POSE) == 0) {
-                            // a client works out where it interpolates from when a field of the pose is written: one goes
-                            mask |= Integer.lowestOneBit(varying[part]);
-                        }
-                    }
-                    masks[f][i] = (byte) mask;
-                    lastFrame[part] = f;
-                    lastSlot[part] = i;
-                }
-            }
-            out[a] = masks;
         }
         return out;
+    }
+
+    private static byte[][] deltas(NmsBridge nms, DisplayAnimation loop, byte[] varying, boolean[] deltaParts) {
+        DisplayAnimation.Frame[] frames = loop.frames;
+        byte[][] masks = new byte[frames.length][];
+        for (int f = 0; f < frames.length; f++) {
+            masks[f] = new byte[frames[f].parts().length];
+        }
+        for (int part = 0; part < deltaParts.length; part++) {
+            // the frames that move the part, and its place in each
+            List<int[]> moves = new ArrayList<>();
+            for (int f = 0; f < frames.length; f++) {
+                for (int i = 0; i < frames[f].parts().length; i++) {
+                    if (frames[f].parts()[i] == part) {
+                        moves.add(new int[]{f, i});
+                    }
+                }
+            }
+            int whole = varying[part] | DURATION;
+            if (!deltaParts[part]) {
+                moves.forEach(move -> masks[move[0]][move[1]] = (byte) whole);
+                continue;
+            }
+            int[] at = new int[moves.size()];
+            int[] over = new int[moves.size()];
+            for (int m = 0; m < at.length; m++) {
+                DisplayAnimation.Frame frame = frames[moves.get(m)[0]];
+                at[m] = frame.at();
+                over[m] = frame.over();
+            }
+            byte[] sent = deltas(at, over, loop.duration, varying[part], (before, after) -> nms.changedFields(
+                    frames[moves.get(before)[0]].moving()[moves.get(before)[1]], frames[moves.get(after)[0]].moving()[moves.get(after)[1]]) & whole);
+            for (int m = 0; m < sent.length; m++) {
+                masks[moves.get(m)[0]][moves.get(m)[1]] = sent[m];
+            }
+        }
+        return masks;
+    }
+
+    /**
+     * What the frames of a loop that move one part send it, in their order (see {@link #deltas}).
+     * <p>
+     * A frame that changes nothing of the pose is left out once the one before it has brought the part there: the clients
+     * draw it at that pose already. While it is still on its way the frame goes, since it slows it down.
+     *
+     * @param at      the tick each of these frames starts at
+     * @param over    the ticks each takes
+     * @param round   the length of the loop, in ticks
+     * @param varying the fields of the pose the part ever changes, never none
+     * @param changed the fields, the duration included, in which one of these frames differs from another
+     */
+    static byte[] deltas(int[] at, int[] over, int round, int varying, java.util.function.IntBinaryOperator changed) {
+        int frames = at.length;
+        byte[] sent = new byte[frames];
+        // the last frame the clients were sent: the last of all before the first round, known once a round is done
+        int last = frames - 1;
+        for (int turn = 0; turn < 2; turn++) {
+            for (int f = 0; f < frames; f++) {
+                int mask = changed.applyAsInt(last, f);
+                if ((mask & WHOLE_POSE) == 0) {
+                    int arrival = at[last] + over[last] - (last >= f ? round : 0);
+                    if (arrival <= at[f]) {
+                        sent[f] = (mask & DURATION) == 0 ? HELD : HELD_UNEVEN;
+                        continue;
+                    }
+                    // a client works out where it interpolates from when a field of the pose is written: one goes
+                    mask |= Integer.lowestOneBit(varying);
+                }
+                sent[f] = (byte) mask;
+                last = f;
+            }
+        }
+        return sent;
     }
 
     private static boolean[] looped(List<DisplayAnimation> animations, int parts) {

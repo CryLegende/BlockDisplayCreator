@@ -335,9 +335,11 @@ final class PlacedDisplay {
      */
     void settle(int animation, int frame) {
         if (this.unsureCount > 0) {
-            for (int part : this.model.animations.get(animation).frames[frame].parts()) {
-                if (this.unsure[part]) {
-                    this.unsure[part] = false;
+            int[] parts = this.model.animations.get(animation).frames[frame].parts();
+            byte[] masks = this.model.deltas[animation][frame];
+            for (int i = 0; i < parts.length; i++) {
+                if (this.unsure[parts[i]] && masks[i] != DisplayModel.HELD_UNEVEN) {
+                    this.unsure[parts[i]] = false;
                     this.unsureCount--;
                 }
             }
@@ -535,7 +537,12 @@ final class PlacedDisplay {
             int part = played.parts()[i];
             int varying = this.model.varying[part];
             if (varying != 0 && (skip == null || !skip[part]) && (lookAt == null || !lookAt.turns(part))) {
-                int fields = wholeWhenUnsure && this.unsure[part] ? varying | DisplayModel.DURATION : masks[i];
+                boolean whole = wholeWhenUnsure && this.unsure[part];
+                if (!whole && (masks[i] == DisplayModel.HELD || masks[i] == DisplayModel.HELD_UNEVEN)) {
+                    // it is there already
+                    continue;
+                }
+                int fields = whole ? varying | DisplayModel.DURATION : masks[i];
                 // the fields are left out once the values are sized and raised: those add a missing scale or translation
                 parts.add(nms.dataPacket(this.entityIds[part], nms.frameValues(sent(nms, part, played.moving()[i]), fields)));
             }
