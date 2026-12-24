@@ -51,8 +51,8 @@ animation-easing: true
 #If set to true, a frame of a loop sends each part only what changed since the previous frame that moved it: the fields of its
 #pose (translation, rotations, scale) and the interpolation duration that are the same are left out, the client keeps them. A player
 #who was not sent the previous frame (he just came in range, an animation was played for him alone, the block was moved or resized)
-#gets the next frame of the part whole, so every client ends with the same pose. Set to false to send every frame whole, as
-#before (applies at the next /bdc reload).   By def true
+#gets the next frame of the part whole, so every client ends with the same pose. A frame that holds a part where it already is
+#sends it nothing. Set to false to send every frame whole (applies at the next /bdc reload).   By def true
 animation-frame-deltas: true
 
 #If set to true, a loop with a distance (distance: in its section) stops where it is for a player who goes further away than
@@ -61,7 +61,7 @@ animation-frame-deltas: true
 #Coming back within the distance, the parts are put at once where the loop has them and follow its frames from there, as for
 #the others: they never glide from one pose to a far one, which pulls apart the parts of a model turning as a whole.
 #Set to false to send the parts back to rest when he goes away and make them glide from rest into the loop when he comes
-#back, as before (applies at the next /bdc reload).   By def true
+#back (applies at the next /bdc reload).   By def true
 loop-distance-freeze: true
 
 #The most particles one entry of the particles of an animation shows at once, whatever its count: it keeps the games of the players

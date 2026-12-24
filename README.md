@@ -39,7 +39,22 @@ Branch `skyhand` of this fork. On top of the plugin above, custom blocks can be 
 
 Build: `mvn -o clean package` with a JDK 21 or newer; the unit tests run with it. The jar runs on Java 17 and later (`release` in `pom.xml`).
 
-The frames of a loop only send each part what changed since the previous frame that moved it (`animation-frame-deltas` in `config.yml`, `true` by default, read again at `/bdc reload`): a field of the pose or the interpolation duration that is the same as in that frame is left out, and the client keeps it. The start of the interpolation always goes, and so does at least one field of the pose, as a client works out where it interpolates from when one is written. A part that another animation also moves, or that a `look-at` turns towards a player, is sent whole as before, and so is every part a client may not hold the previous frame for (a player who just came in range, an animation played for him alone, a block that was moved or resized): its next frame goes whole to everyone, then the deltas go on. `false` sends every frame whole.
+## Files, reloads and versions
+
+- **A mistake in a file never stops the others.** A block's file that cannot be read (invalid YAML, a wrong value) leaves its block as it was at `/bdc reload`, and out at start; the others load. The console, and the player who runs `/bdc reload`, are told the file, the line or the key, and what was expected. A key that does nothing where it is written is told too.
+- `config.yml` and `messages.yml`: when one is not valid YAML, it is left as it is on the disk and what was read before is kept (the default options at start). An option of the wrong kind keeps its last good value, else its default. `oui` and `non` are read as `true` and `false`. At start, the options and comments a file lacks are added to it; it is only written when something of it changes.
+- `/bdc reload` answers once everything is read. A block whose file has not changed stays on screen: only the others are read and sent again. `/bdc reload <block>` reads one file.
+- Reading a model takes the server a few milliseconds. Those placed somewhere on the server are read ahead, one every few ticks after the start, when nothing else waits.
+- A version of Minecraft newer than those listed in `MinecraftVersion` counts as the last one listed, which the console says. What the plugin takes from inside the server is looked up once in `NmsBridge`: when a version names something else, the console says what is no longer shown, and why.
+- PacketEvents (optional, for the middle click) is loaded and stopped by its own plugin.
+
+Everything the blocks send a player at one tick goes in one bundle (several past 256 packets, a model never cut), in the same order as if each had sent its own.
+
+Most blocks have an empty central block (`central-material: AIR`): a player may put a block of his own there. Breaking that block leaves the custom block, and breaking the custom block leaves that block.
+
+## Animations
+
+The frames of a loop only send each part what changed since the previous frame that moved it (`animation-frame-deltas` in `config.yml`, `true` by default, read again at `/bdc reload`): a field of the pose or the interpolation duration that is the same as in that frame is left out, and the client keeps it. The start of the interpolation always goes, and so does at least one field of the pose, as a client works out where it interpolates from when one is written. A part that another animation also moves, or that a `look-at` turns towards a player, is sent whole as before, and so is every part a client may not hold the previous frame for (a player who just came in range, an animation played for him alone, a block that was moved or resized): its next frame goes whole to everyone, then the deltas go on. `false` sends every frame whole. A frame that holds a part where the loop has already brought it sends that part nothing.
 
 When an animation that also moves parts of a loop ends (a click, one played for a player alone) or is stopped, those parts glide back to where the loop has them. A part the loop shows while the animation left it hidden (scaled down to nothing, below 0.004 block), or hides while it was shown, changes at once instead, where the loop has it, and waits there for the next frame of the loop that moves it: gliding would grow it or shrink it in front of the player, and an object swapped with its double with the enchantment glint would be seen twice. A part the loop itself grows out of nothing or shrinks away at that moment keeps gliding.
 
