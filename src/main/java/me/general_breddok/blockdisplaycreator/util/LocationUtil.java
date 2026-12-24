@@ -1,12 +1,10 @@
 package me.general_breddok.blockdisplaycreator.util;
 
-import com.github.retrooper.packetevents.util.Vector3i;
 import lombok.experimental.UtilityClass;
 import me.general_breddok.blockdisplaycreator.annotation.EmptyCollection;
 import org.bukkit.Axis;
 import org.bukkit.Location;
 import org.bukkit.Material;
-import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
@@ -73,14 +71,5 @@ public class LocationUtil {
 
     public boolean isEntityAtLocation(EntityType entityType, Location location) {
         return !getEntities(location, entity -> entity.getType().equals(entityType)).isEmpty();
-    }
-
-
-    public Location toLocation(@NotNull Vector3i vector3i, @Nullable World world) {
-        return new Location(world, vector3i.getX(), vector3i.getY(), vector3i.getZ());
-    }
-
-    public Vector toVector(@NotNull Vector3i vector3i) {
-        return new Vector(vector3i.getX(), vector3i.getY(), vector3i.getZ());
     }
 }

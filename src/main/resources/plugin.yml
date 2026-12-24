@@ -6,7 +6,7 @@ api-version: 1.19
 description: Plugin for creating and fully customizing custom blocks from Display Entities using bdengine
 website: https://www.spigotmc.org/resources/blockdisplaycreator.114877/
 
-softdepend: [ PlaceholderAPI, WorldGuard, PacketEvents, SuperiorSkyblock2 ]
+softdepend: [ PlaceholderAPI, WorldGuard, packetevents, SuperiorSkyblock2 ]
 
 loadbefore:
   - SuperiorSkyblock2

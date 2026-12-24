@@ -1,8 +1,5 @@
 package me.general_breddok.blockdisplaycreator.common;
 
-import com.github.retrooper.packetevents.PacketEvents;
-import com.github.retrooper.packetevents.event.PacketListenerPriority;
-import io.github.retrooper.packetevents.factory.spigot.SpigotPacketEventsBuilder;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.experimental.FieldDefaults;
@@ -61,7 +58,7 @@ public class BDCDependentPluginsManager {
         PluginManager pluginManager = mainPlugin.getServer().getPluginManager();
         this.worldGuard = pluginManager.getPlugin("WorldGuard");
         this.placeholderApi = pluginManager.getPlugin("PlaceholderAPI");
-        this.packetEvents = pluginManager.getPlugin("PacketEvents");
+        this.packetEvents = pluginManager.getPlugin("packetevents");
         this.superiorSkyblock = pluginManager.getPlugin("SuperiorSkyblock2");
     }
 
@@ -103,32 +100,21 @@ public class BDCDependentPluginsManager {
     }
 
     /**
-     * Loads PacketEvents (if available) and registers packet listeners.
+     * Listens to the packets of middle clicks through PacketEvents (if available), which its own plugin loads, starts
+     * and stops.
      */
-    public void loadPacketEvents() {
-        if (this.isPacketEventsAvailable()) {
-            PacketEvents.setAPI(SpigotPacketEventsBuilder.build(this.mainPlugin));
-            PacketEvents.getAPI().load();
-
-            PacketEvents.getAPI().getEventManager().registerListener(PacketReceiveListener.get(), PacketListenerPriority.NORMAL);
+    public void registerPacketListener() {
+        if (this.isPacketEventsAvailable() && !PacketReceiveListener.register()) {
+            this.mainPlugin.getLogger().warning("PacketEvents is installed but not running: a middle click on a custom block will not take its item.");
         }
     }
 
     /**
-     * Initializes PacketEvents (if available).
+     * Stops listening to packets.
      */
-    public void initPacketEvents() {
+    public void unregisterPacketListener() {
         if (this.isPacketEventsAvailable()) {
-            PacketEvents.getAPI().init();
-        }
-    }
-
-    /**
-     * Terminates PacketEvents (if available).
-     */
-    public void terminatePacketEvents() {
-        if (this.isPacketEventsAvailable()) {
-            PacketEvents.getAPI().terminate();
+            PacketReceiveListener.unregister();
         }
     }
 

@@ -129,7 +129,7 @@ public final class BlockDisplayCreator extends JavaPlugin {
      *       can be used based on the server version.</li>
      *   <li>Prepares CommandAPI if supported, otherwise logs a fallback
      *       to legacy command handling.</li>
-     *   <li>Registers WorldGuard flags and loads PacketEvents.</li>
+     *   <li>Registers WorldGuard flags.</li>
      * </ul>
      * </p>
      */
@@ -145,8 +145,6 @@ public final class BlockDisplayCreator extends JavaPlugin {
             this.capi = true;
             CommandAPI.onLoad(new CommandAPISpigotConfig(this).setNamespace("bdc"));
         }
-
-        this.dependentPluginsManager.loadPacketEvents();
 
         this.dependentPluginsManager.registerWorldGuardFlags();
     }
@@ -172,7 +170,6 @@ public final class BlockDisplayCreator extends JavaPlugin {
     @Override
     public void onEnable() {
         instance = this;
-        this.dependentPluginsManager.initPacketEvents();
 
         this.customBlockService = new BDCCustomBlockService(new BDCCustomBlockConfigStorage(this));
         this.servicesManager = new CustomBlockServiceManager();
@@ -255,6 +252,7 @@ public final class BlockDisplayCreator extends JavaPlugin {
                 pluginManager.registerEvents(new SuperiorSkyblockChunkResetListener(this.displayRenderer), this);
             }
         }
+        this.dependentPluginsManager.registerPacketListener();
         //pluginManager.registerEvents(new PrepareItemCraftListener(), this);
         this.displayRepairListener = new DisplayRepairListener(this);
         pluginManager.registerEvents(this.displayRepairListener, this);
@@ -354,7 +352,7 @@ public final class BlockDisplayCreator extends JavaPlugin {
      * Called when the plugin is disabled.
      * <p>
      * Performs clean shutdown operations, such as disabling
-     * CommandAPI (if active) and terminating packet event handlers.
+     * CommandAPI (if active) and removing the packet listener.
      * </p>
      */
     @Override
@@ -367,6 +365,6 @@ public final class BlockDisplayCreator extends JavaPlugin {
         } else if (this.islandDecorations != null && this.islandDecorations.isDirty()) {
             this.islandDecorations.saveNow(java.util.Map.of());
         }
-        this.dependentPluginsManager.terminatePacketEvents();
+        this.dependentPluginsManager.unregisterPacketListener();
     }
 }

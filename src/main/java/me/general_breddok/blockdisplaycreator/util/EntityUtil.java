@@ -1,7 +1,6 @@
 package me.general_breddok.blockdisplaycreator.util;
 
 import lombok.experimental.UtilityClass;
-import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Entity;
@@ -42,13 +41,20 @@ public class EntityUtil {
         return getEntityType(entityClass) != null;
     }
 
+    /**
+     * The entity of an id in the loaded chunks around a place. No chunk is loaded for it.
+     */
     public Entity getNearEntity(Location nearbyLoc, int entityId) {
         World world = nearbyLoc.getWorld();
-        Chunk center = nearbyLoc.getChunk();
+        int centerX = nearbyLoc.getBlockX() >> 4;
+        int centerZ = nearbyLoc.getBlockZ() >> 4;
 
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
-                for (Entity entity : world.getChunkAt(center.getX() + dx, center.getZ() + dz).getEntities()) {
+                if (!world.isChunkLoaded(centerX + dx, centerZ + dz)) {
+                    continue;
+                }
+                for (Entity entity : world.getChunkAt(centerX + dx, centerZ + dz).getEntities()) {
                     if (entity.getEntityId() == entityId) {
                         return entity;
                     }
