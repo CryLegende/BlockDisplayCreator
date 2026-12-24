@@ -2213,6 +2213,16 @@ public final class DisplayRenderer implements Listener {
      * Shows every custom block again from its file: called once the files have been read, at start and at reload.
      */
     public synchronized void reload() {
+        // a block leaves and comes back in the same frame
+        this.nms.gather();
+        try {
+            showAgain();
+        } finally {
+            this.nms.release();
+        }
+    }
+
+    private void showAgain() {
         // the click boxes already placed take the hover name their file has now
         if (this.plugin.getDisplayRepairListener() != null) {
             this.plugin.getDisplayRepairListener().nameLoadedClickBoxes(null);
@@ -2284,6 +2294,15 @@ public final class DisplayRenderer implements Listener {
      * block whose file is gone or draws nothing any more stops being shown, as at a whole reload.
      */
     public synchronized void reload(String name) {
+        this.nms.gather();
+        try {
+            showAgain(name);
+        } finally {
+            this.nms.release();
+        }
+    }
+
+    private void showAgain(String name) {
         if (this.plugin.getDisplayRepairListener() != null) {
             this.plugin.getDisplayRepairListener().nameLoadedClickBoxes(name);
         }
@@ -2510,6 +2529,20 @@ public final class DisplayRenderer implements Listener {
 
     private synchronized void tick() {
         long begun = System.nanoTime();
+        // every player gets what all the blocks send him at this tick in one go
+        this.nms.gather();
+        try {
+            advance(begun);
+        } finally {
+            this.nms.release();
+        }
+        long spent = System.nanoTime() - begun;
+        this.tickNanos += spent;
+        this.tickMost = Math.max(this.tickMost, spent);
+        this.tickCount++;
+    }
+
+    private void advance(long begun) {
         long deadline = begun + SCAN_BUDGET_NANOS;
         ChunkTask task;
         while ((task = this.tasks.poll()) != null) {
@@ -2563,10 +2596,6 @@ public final class DisplayRenderer implements Listener {
             this.registryDirty = false;
             saveRegistry(false);
         }
-        long spent = System.nanoTime() - begun;
-        this.tickNanos += spent;
-        this.tickMost = Math.max(this.tickMost, spent);
-        this.tickCount++;
     }
 
     private void unload(World world, int chunkX, int chunkZ) {

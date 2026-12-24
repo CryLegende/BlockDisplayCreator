@@ -12,6 +12,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.jetbrains.annotations.Nullable;
 
@@ -1038,32 +1039,51 @@ final class NmsBridge {
     }
 
     /**
-     * A client disconnects on a bundle of more than 4096 packets ("Too many packets in a bundle"), and a proxy or
-     * ViaVersion may add some on the way: a bundle never holds more than this.
+     * Several packets a client applies in a single frame, in their order.
      */
-    private static final int BUNDLE_LIMIT = 2000;
+    private record Group(List<Object> packets) {
+    }
 
     /**
-     * One packet the client applies in a single frame; more packets than a bundle may hold go in several bundles
-     * sent one after the other, given back as a list that {@link #send} sends in order.
+     * Makes one thing to send of packets a client applies in a single frame.
      */
     Object bundle(List<Object> packets) {
-        try {
-            if (packets.size() <= BUNDLE_LIMIT) {
-                return this.newBundle.invoke((Iterable<Object>) packets);
+        return packets.size() == 1 ? packets.get(0) : new Group(List.copyOf(packets));
+    }
+
+    /**
+     * What is sent on a thread from {@link #gather()} to {@link #release()}, by player: his packets then go together.
+     */
+    private final Map<Player, Parcel> parcels = new java.util.LinkedHashMap<>();
+    private volatile Thread gathering;
+
+    /**
+     * Keeps what this thread sends from now on until {@link #release()}: each player then gets all of it at once,
+     * instead of a bundle (two packets of its own around it) for each block that moves at this tick.
+     */
+    void gather() {
+        this.gathering = Thread.currentThread();
+    }
+
+    void release() {
+        this.gathering = null;
+        RuntimeException failed = null;
+        for (Map.Entry<Player, Parcel> entry : this.parcels.entrySet()) {
+            try {
+                entry.getValue().bundles().forEach(packets -> write(entry.getKey(), packets));
+            } catch (RuntimeException e) {
+                // the other players still get theirs
+                failed = e;
             }
-            List<Object> bundles = new java.util.ArrayList<>();
-            for (int from = 0; from < packets.size(); from += BUNDLE_LIMIT) {
-                bundles.add(this.newBundle.invoke((Iterable<Object>) new java.util.ArrayList<>(packets.subList(from, Math.min(packets.size(), from + BUNDLE_LIMIT)))));
-            }
-            return bundles;
-        } catch (Throwable e) {
-            throw failure(e);
+        }
+        this.parcels.clear();
+        if (failed != null) {
+            throw failed;
         }
     }
 
     /**
-     * How many packets (a bundle counting for one) were sent since this was last asked.
+     * How many packets were sent since this was last asked, a bundle counting for one.
      */
     private long sent;
 
@@ -1074,18 +1094,25 @@ final class NmsBridge {
     }
 
     void send(Player player, Object packet) {
+        List<Object> together = packet instanceof Group group ? group.packets() : List.of(packet);
+        if (this.gathering == Thread.currentThread()) {
+            this.parcels.computeIfAbsent(player, who -> new Parcel()).add(together);
+            return;
+        }
+        Parcel parcel = new Parcel();
+        parcel.add(together);
+        parcel.bundles().forEach(packets -> write(player, packets));
+    }
+
+    /**
+     * @param packets the packets of a single packet or of a bundle, never empty
+     */
+    private void write(Player player, List<Object> packets) {
         try {
             Object connection = this.getConnection.invoke(this.getHandle.invoke(player));
-            if (connection == null) {
-                return;
-            }
-            this.sent++;
-            if (packet instanceof List<?> bundles) {
-                for (Object bundle : bundles) {
-                    this.send.invoke(connection, bundle);
-                }
-            } else {
-                this.send.invoke(connection, packet);
+            if (connection != null) {
+                this.sent++;
+                this.send.invoke(connection, packets.size() == 1 ? packets.get(0) : this.newBundle.invoke((Iterable<Object>) packets));
             }
         } catch (Throwable e) {
             throw failure(e);
