@@ -71,6 +71,14 @@ final class NmsBridge {
      */
     private final MethodHandle newRotation;
 
+    /**
+     * Builds the packet that moves an entity by a little, counted from where the one before it or its spawn left it, five
+     * times smaller than a teleport; and the move itself, an object since Minecraft 26.4 (null before). Null on a server that
+     * names it otherwise: whole models are then teleported at each of their frames.
+     */
+    private final MethodHandle newStep;
+    private final MethodHandle newDelta;
+
     private NmsBridge() throws ReflectiveOperationException {
         MethodHandles.Lookup lookup = MethodHandles.lookup();
         String craftBukkit = Bukkit.getServer().getClass().getPackage().getName();
@@ -153,6 +161,26 @@ final class NmsBridge {
         }
         this.newRotation = rotation;
 
+        MethodHandle step = null;
+        MethodHandle delta = null;
+        try {
+            ClassLoader server = type.getDeclaringClass().getClassLoader();
+            Class<?> move = Class.forName(packets + "ClientboundMoveEntityPacket$Pos", true, server);
+            try {
+                delta = lookup.findConstructor(Class.forName(packets + "VecDelta$Linear", true, server),
+                        MethodType.methodType(void.class, short.class, short.class, short.class));
+                step = lookup.findConstructor(move, MethodType.methodType(void.class, int.class, Class.forName(packets + "VecDelta", true, server), boolean.class));
+            } catch (ReflectiveOperationException e) {
+                delta = null;
+                step = lookup.findConstructor(move, MethodType.methodType(void.class, int.class, short.class, short.class, short.class, boolean.class));
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            // nothing is lost to the players: a teleport does the same
+            step = null;
+        }
+        this.newStep = step;
+        this.newDelta = delta;
+
         ThreadLocal<?> running;
         try {
             Field context = Class.forName("net.minecraft.commands.Commands", false, type.getDeclaringClass().getClassLoader())
@@ -225,6 +253,36 @@ final class NmsBridge {
     Object rotationPacket(int id, float yaw, float pitch) {
         try {
             return this.newRotation.invoke(id, (byte) Math.floor(yaw * 256f / 360f), (byte) Math.floor(pitch * 256f / 360f), false);
+        } catch (Throwable e) {
+            throw failure(e);
+        }
+    }
+
+    /**
+     * What the small moves of an entity are counted in: 4096ths of a block.
+     */
+    static final double STEP = 4096;
+
+    /**
+     * Whether a small move takes an entity that far, in 4096ths of a block.
+     */
+    boolean steps(long x, long y, long z) {
+        return this.newStep != null && x == (short) x && y == (short) y && z == (short) z;
+    }
+
+    /**
+     * The packet that moves an entity by some 4096ths of a block each way from where its last small move, or its spawn, left
+     * it (a teleport does not count): a display glides there over its teleport duration. Null when it is too far for one, 8
+     * blocks, or on a server that does not allow it.
+     */
+    @Nullable
+    Object stepPacket(int id, long x, long y, long z) {
+        if (!steps(x, y, z)) {
+            return null;
+        }
+        try {
+            return this.newDelta != null ? this.newStep.invoke(id, this.newDelta.invoke((short) x, (short) y, (short) z), false)
+                    : this.newStep.invoke(id, (short) x, (short) y, (short) z, false);
         } catch (Throwable e) {
             throw failure(e);
         }

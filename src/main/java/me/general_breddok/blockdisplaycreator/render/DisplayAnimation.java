@@ -38,8 +38,8 @@ import java.util.TreeSet;
  *         root: [0, 0.06, 0]  # moves the whole model, one packet for all its parts (see root-motion in the file)
  *     optimise: false         # keeps every frame; by def the frames a client does not need are left out
  *     sound-range: 3          # blocks from which its sounds are heard; by def those of the game
- *     ease: false             # its frames as written; by def (animation-easing in config.yml) a part that starts or
- *                             # stops moving does so smoothly, see Easing
+ *     curves: false           # straight lines at a constant speed between its frames; by def (animation-easing in
+ *                             # config.yml) a curve goes through them, without any jolt of speed, see Curves
  *     look-at: true           # with a look-at in the file: the parts that look at a player keep doing so while it plays,
  *                             # each frame moving them reaching him turned towards him (a blink, a breath, a look that
  *                             # drifts). false: they leave him while it plays (a loop: he sees them at rest). By def true
@@ -140,10 +140,10 @@ final class DisplayAnimation {
      */
     final double distance;
     /**
-     * Whether the starts and ends of its frames are eased ({@code ease}, by def {@code animation-easing} in
-     * config.yml): see {@link Easing}.
+     * Whether a curve goes through its frames ({@code curves}, by def {@code animation-easing} in config.yml) rather than
+     * straight lines: see {@link Curves}.
      */
-    final boolean ease;
+    final boolean curved;
     /**
      * Its {@code look-at}, null when its file does not say: whether the parts of the model's {@code look-at} keep
      * looking at a player while it plays, its frames reaching him turned towards him, rather than leaving him for its
@@ -151,14 +151,9 @@ final class DisplayAnimation {
      */
     final Boolean lookAt;
     /**
-     * The frames read from 16 numbers (bdengine exports, already timed), which are never eased. Only kept until the
-     * animation is finished reading.
+     * How many frames it had in its file, 0 for one that plays them as they are.
      */
-    private final Set<Frame> absolute;
-    /**
-     * How many frames the easing added to it, 0 when it changed none.
-     */
-    int eased;
+    int written;
     /**
      * Whether a frame of it moves the whole model ({@code root}).
      */
@@ -189,9 +184,23 @@ final class DisplayAnimation {
      * @param targets for each part, its pose, as the client is sent it (null when the server cannot split a matrix)
      * @param root    where it takes the whole model, in blocks from where the block stands, in the model's axes at its
      *                scale; null for a frame that leaves it where it is. A frame moving the whole model moves no part
+     * @param aim     where a client is told to take the whole model, further along the same line than {@code root}: the
+     *                next frame leaves from there, and one that comes late finds the model still going
+     * @param glide   the ticks a client takes to get to {@code aim}: it is at {@code root} after {@code over} of them
      */
     record Frame(int at, int over, int[] parts, List<?>[] moving, List<?>[] jumping, Transformation[] targets, String sound, float volume, float pitch,
-                 Vector3f root) {
+                 Vector3f root, Vector3f aim, int glide) {
+
+        Frame(int at, int over, int[] parts, List<?>[] moving, List<?>[] jumping, Transformation[] targets, String sound, float volume, float pitch) {
+            this(at, over, parts, moving, jumping, targets, sound, volume, pitch, null, null, 0);
+        }
+
+        /**
+         * A frame that moves the whole model.
+         */
+        static Frame root(int at, int over, Vector3f root, Vector3f aim, int glide, String sound, float volume, float pitch) {
+            return new Frame(at, over, new int[0], new List<?>[0], new List<?>[0], new Transformation[0], sound, volume, pitch, root, aim, glide);
+        }
     }
 
     /**
@@ -217,11 +226,10 @@ final class DisplayAnimation {
     }
 
     private DisplayAnimation(String name, Trigger trigger, String interaction, int duration, Frame[] frames, Note[] notes, Spark[] sparks, boolean optimisable,
-                             double soundRange, double radius, long cooldown, double distance, boolean ease, Boolean lookAt, Set<Frame> absolute) {
+                             double soundRange, double radius, long cooldown, double distance, boolean curved, Boolean lookAt) {
         this.distance = distance;
-        this.ease = ease;
+        this.curved = curved;
         this.lookAt = lookAt;
-        this.absolute = absolute;
         this.name = name;
         this.optimisable = optimisable;
         this.soundRange = soundRange;
@@ -333,56 +341,21 @@ final class DisplayAnimation {
                 problems.add("animation " + name + ": " + (e instanceof IllegalArgumentException ? e.getMessage() : e.toString()));
             }
         }
-        // what the others move: a part a loop and another animation both move starts wherever the loop has it
-        java.util.Set<Integer> mixed = AnimationOptimizer.mixed(animations);
-        boolean rootMixed = animations.stream().anyMatch(a -> a.rooted && a.trigger == Trigger.LOOP)
-                && animations.stream().anyMatch(a -> a.rooted && a.trigger != Trigger.LOOP);
-        for (int i = 0; i < animations.size(); i++) {
-            DisplayAnimation animation = animations.get(i);
-            try {
-                animations.set(i, animation.finished(elements, nms, mixed, rootMixed, animation.ease));
-            } catch (RuntimeException | LinkageError e) {
-                // the easing must never cost an animation: it plays as written
-                problems.add("animation " + animation.name + ": could not be eased, it plays as written (" + e + ")");
-                try {
-                    animations.set(i, animation.finished(elements, nms, mixed, rootMixed, false));
-                } catch (RuntimeException | LinkageError again) {
-                    problems.add("animation " + animation.name + ": " + (again instanceof IllegalArgumentException ? again.getMessage() : again.toString()));
-                    animations.remove(i--);
-                }
-            }
-        }
         return animations;
     }
 
     /**
-     * The animation with the starts and ends of its frames eased (when it asks to be), then its frames moving the
-     * whole model over more than {@link #MAX_ROOT_OVER} ticks cut: itself when neither changes anything.
+     * A key of an animation that is true or false.
      */
-    private DisplayAnimation finished(List<DisplayModel.Element> elements, NmsBridge nms, java.util.Set<Integer> mixed, boolean rootMixed, boolean ease) {
-        List<Frame> frames = java.util.Arrays.asList(this.frames);
-        List<Frame> eased = ease ? Easing.ease(frames, this.trigger == Trigger.LOOP, this.duration, elements, this.absolute, mixed, rootMixed, nms) : frames;
-        List<Frame> done = withShortRootFrames(eased, this.trigger == Trigger.LOOP);
-        if (done == frames) {
-            return this;
-        }
-        DisplayAnimation finished = new DisplayAnimation(this.name, this.trigger, this.interaction, this.duration, done.toArray(Frame[]::new), this.notes,
-                this.sparks, this.optimisable, this.soundRange, this.radius, this.cooldown, this.distance, this.ease, this.lookAt, Set.of());
-        finished.eased = eased.size() - frames.size();
-        return finished;
-    }
-
-    /**
-     * The {@code ease} of an animation: true or false, by def {@code animation-easing} in config.yml.
-     */
-    private static boolean ease(Object value) {
+    private static boolean flag(ConfigurationSection section, String key, boolean byDefault) {
+        Object value = section.get(key);
         if (value == null) {
-            return me.general_breddok.blockdisplaycreator.file.config.value.BooleanConfigValue.ANIMATION_EASING;
+            return byDefault;
         }
-        if (value instanceof Boolean ease) {
-            return ease;
+        if (value instanceof Boolean flag) {
+            return flag;
         }
-        throw new IllegalArgumentException("ease must be true or false, not " + value);
+        throw new IllegalArgumentException(key + " must be true or false, not " + value);
     }
 
     private static DisplayAnimation read(String name, ConfigurationSection section, List<DisplayModel.Element> elements, NmsBridge nms) {
@@ -409,7 +382,6 @@ final class DisplayAnimation {
         float scale = me.general_breddok.blockdisplaycreator.file.config.loader.CustomBlockYamlFile.modelScale(
                 section.getRoot() == null ? null : section.getRoot().get("scale"));
         List<Frame> frames = new ArrayList<>();
-        Set<Frame> absolute = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         int end = 1;
         for (Map<?, ?> entry : entries) {
             int at = Math.max(0, number(entry.get("at"), 0).intValue());
@@ -425,8 +397,7 @@ final class DisplayAnimation {
                     || entry.containsKey("scale") || entry.containsKey("transformation");
             if (entry.get("root") != null) {
                 Vector3f root = vector(entry.get("root"), "root").mul(scale);
-                frames.add(new Frame(at, over, new int[0], new List<?>[0], new List<?>[0], new Transformation[0],
-                        movesParts ? null : soundName, volume, pitch, root));
+                frames.add(Frame.root(at, over, root, root, over, movesParts ? null : soundName, volume, pitch));
             }
             if (!movesParts) {
                 continue;
@@ -442,11 +413,7 @@ final class DisplayAnimation {
                 jumping[i] = pose.jumping();
                 targets[i] = pose.target();
             }
-            Frame frame = new Frame(at, over, parts, moving, jumping, targets, soundName, volume, pitch, null);
-            if (entry.get("transformation") != null) {
-                absolute.add(frame);
-            }
-            frames.add(frame);
+            frames.add(new Frame(at, over, parts, moving, jumping, targets, soundName, volume, pitch));
         }
         frames.sort(Comparator.comparingInt(Frame::at));
         List<Note> notes = new ArrayList<>();
@@ -473,10 +440,12 @@ final class DisplayAnimation {
         if (look != null && !(look instanceof Boolean)) {
             throw new IllegalArgumentException("look-at must be true or false, not " + look);
         }
-        return new DisplayAnimation(name, trigger, section.getString("interaction"), duration, frames.toArray(Frame[]::new), notes.toArray(Note[]::new),
-                sparks.toArray(Spark[]::new),
-                section.getBoolean("optimise", true), soundRange(section.get("sound-range")), radius, cooldown, loopDistance(trigger, section.get("distance")),
-                ease(section.get("ease")), (Boolean) look, absolute);
+        // files of before the curves: it told frames already on a curve from the others, which makes no difference now
+        flag(section, "ease", true);
+        return new DisplayAnimation(name, trigger, section.getString("interaction"), duration,
+                withShortRootFrames(frames, trigger == Trigger.LOOP).toArray(Frame[]::new), notes.toArray(Note[]::new), sparks.toArray(Spark[]::new),
+                flag(section, "optimise", true), soundRange(section.get("sound-range")), radius, cooldown, loopDistance(trigger, section.get("distance")),
+                flag(section, "curves", me.general_breddok.blockdisplaycreator.file.config.value.BooleanConfigValue.ANIMATION_EASING), (Boolean) look);
     }
 
     /**
@@ -511,12 +480,11 @@ final class DisplayAnimation {
                 int start = frame.over() * (piece - 1) / pieces;
                 int stop = frame.over() * piece / pieces;
                 Vector3f at = new Vector3f(from).lerp(frame.root(), stop / (float) frame.over());
-                out.add(new Frame(frame.at() + start, stop - start, new int[0], new List<?>[0], new List<?>[0], new Transformation[0],
-                        piece == 1 ? frame.sound() : null, frame.volume(), frame.pitch(), at));
+                out.add(Frame.root(frame.at() + start, stop - start, at, at, stop - start, piece == 1 ? frame.sound() : null, frame.volume(), frame.pitch()));
             }
             int start = pieces > 1 ? frame.over() * (pieces - 1) / pieces : 0;
-            out.add(new Frame(frame.at() + start, frame.over() - start, new int[0], new List<?>[0], new List<?>[0], new Transformation[0],
-                    pieces > 1 ? null : frame.sound(), frame.volume(), frame.pitch(), frame.root()));
+            out.add(Frame.root(frame.at() + start, frame.over() - start, frame.root(), frame.root(), frame.over() - start,
+                    pieces > 1 ? null : frame.sound(), frame.volume(), frame.pitch()));
             from = frame.root();
         }
         out.sort(Comparator.comparingInt(Frame::at));
@@ -624,33 +592,37 @@ final class DisplayAnimation {
     }
 
     /**
-     * The same animation with only some of its frames, at new times (see {@link AnimationOptimizer}): the parts keep
-     * their poses, a frame that now takes another time is sent that time.
+     * The same animation drawn with other frames: the pieces worked out for its curves (see {@link Curves}). Itself when
+     * they are not for it.
      */
-    DisplayAnimation with(List<AnimationOptimizer.Kept> kept, NmsBridge nms) {
-        Frame[] out = new Frame[kept.size()];
-        for (int i = 0; i < out.length; i++) {
-            AnimationOptimizer.Kept k = kept.get(i);
-            Frame frame = this.frames[k.frame()];
-            int[] parts = k.parts() == null ? frame.parts() : k.parts();
-            List<?>[] moving = new List<?>[parts.length];
-            List<?>[] jumping = new List<?>[parts.length];
-            Transformation[] targets = new Transformation[parts.length];
-            for (int p = 0; p < parts.length; p++) {
-                int j = java.util.Arrays.binarySearch(frame.parts(), parts[p]);
-                Transformation target = frame.targets()[j];
-                moving[p] = k.over() == frame.over() ? frame.moving()[j]
-                        : nms.poseValues(target.getTranslation(), target.getLeftRotation(), target.getScale(), target.getRightRotation(), k.over());
-                jumping[p] = frame.jumping()[j];
-                targets[p] = target;
-            }
-            out[i] = new Frame(k.at(), k.over(), parts, moving, jumping, targets, frame.sound(), frame.volume(), frame.pitch(), frame.root());
+    DisplayAnimation with(List<Curves.Fit> fits, List<DisplayModel.Element> elements, Set<Integer> mixed, boolean rootMixed, NmsBridge nms) {
+        List<Curves.Channel> channels = Curves.channels(this, elements, mixed, rootMixed);
+        if (channels == null || channels.size() != fits.size()) {
+            return this;
         }
-        java.util.Arrays.sort(out, Comparator.comparingInt(Frame::at));
-        DisplayAnimation lighter = new DisplayAnimation(this.name, this.trigger, this.interaction, this.duration, out, this.notes, this.sparks, this.optimisable,
-                this.soundRange, this.radius, this.cooldown, this.distance, this.ease, this.lookAt, Set.of());
-        lighter.eased = this.eased;
-        return lighter;
+        List<Frame> out = new ArrayList<>();
+        for (int c = 0; c < fits.size(); c++) {
+            if (!java.util.Arrays.equals(channels.get(c).parts, fits.get(c).parts())) {
+                return this;
+            }
+            out.addAll(Curves.frames(Curves.motion(this, channels.get(c)), fits.get(c), nms));
+        }
+        if (out.isEmpty()) {
+            // a frame that moves nothing holds the place of the animation
+            out.add(new Frame(0, 0, new int[0], new List<?>[0], new List<?>[0], new Transformation[0], null, 1f, 1f));
+        }
+        out.sort(Comparator.comparingInt(Frame::at));
+        // the sounds of the frames play when they did
+        List<Note> notes = new ArrayList<>(List.of(this.notes));
+        for (Frame frame : this.frames) {
+            if (frame.sound() != null) {
+                notes.add(new Note(frame.at(), frame.sound(), frame.volume(), frame.pitch()));
+            }
+        }
+        DisplayAnimation drawn = new DisplayAnimation(this.name, this.trigger, this.interaction, this.duration, out.toArray(Frame[]::new), notes.toArray(Note[]::new),
+                this.sparks, this.optimisable, this.soundRange, this.radius, this.cooldown, this.distance, this.curved, this.lookAt);
+        drawn.written = this.frames.length;
+        return drawn;
     }
 
     /**
@@ -663,10 +635,10 @@ final class DisplayAnimation {
         Frame[] kept = java.util.Arrays.stream(this.frames).filter(frame -> frame.root() == null).toArray(Frame[]::new);
         if (kept.length == 0) {
             // a frame that moves nothing holds the place of the animation
-            kept = new Frame[]{new Frame(0, 0, new int[0], new List<?>[0], new List<?>[0], new Transformation[0], null, 1f, 1f, null)};
+            kept = new Frame[]{new Frame(0, 0, new int[0], new List<?>[0], new List<?>[0], new Transformation[0], null, 1f, 1f)};
         }
         return new DisplayAnimation(this.name, this.trigger, this.interaction, this.duration, kept, this.notes, this.sparks, this.optimisable, this.soundRange,
-                this.radius, this.cooldown, this.distance, this.ease, this.lookAt, Set.of());
+                this.radius, this.cooldown, this.distance, this.curved, this.lookAt);
     }
 
     /**

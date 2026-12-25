@@ -149,13 +149,21 @@ final class PlacedDisplay {
      * all have the same: a frame moving the whole model sends it only when it changes it.
      */
     int carrierGlide;
+    /**
+     * Where the clients that were sent every frame moving the whole model count the small moves of the carrier from (see
+     * {@link NmsBridge#stepPacket}): where the last of these frames sent it, x, y, z. Those that were not have their own
+     * ({@code Viewer#strays}). Null while nobody sees the block.
+     */
+    long[] carrierFrom;
     private Object passengersPacket;
     /**
-     * For each animation, for each of its frames moving the whole model, the teleport of the carrier, alone then with
-     * the glide of the frame.
+     * For each animation, for each of its frames moving the whole model, the move of the carrier, alone then with the glide
+     * of the frame, and where each is counted from.
      */
     private Object[][] rootPackets;
     private Object[][] rootGlidePackets;
+    private long[][][] rootFroms;
+    private long[][][] rootGlideFroms;
 
     PlacedDisplay(World world, int x, int y, int z, String modelName, CustomBlockRotation rotation) {
         this.world = world;
@@ -234,6 +242,9 @@ final class PlacedDisplay {
         this.passengersPacket = null;
         this.rootPackets = new Object[model.animations.size()][];
         this.rootGlidePackets = new Object[model.animations.size()][];
+        this.rootFroms = new long[model.animations.size()][][];
+        this.rootGlideFroms = new long[model.animations.size()][][];
+        this.carrierFrom = null;
         this.spawnPacket = null;
         this.removePacket = null;
 
@@ -285,6 +296,8 @@ final class PlacedDisplay {
         this.restPackets = new Object[model.animations.size()];
         this.rootPackets = new Object[model.animations.size()][];
         this.rootGlidePackets = new Object[model.animations.size()][];
+        this.rootFroms = new long[model.animations.size()][][];
+        this.rootGlideFroms = new long[model.animations.size()][][];
         // the clients hold the frames of the animations as they were
         resetUnsure();
     }
@@ -1306,23 +1319,50 @@ final class PlacedDisplay {
     }
 
     /**
-     * The packet that teleports the carrier where a frame moving the whole model takes it, over the frame's time:
-     * with the glide of the frame first when the client does not have it.
+     * Where the carrier stands for the whole model moved by an offset, as its small moves count it.
      */
-    Object rootFramePacket(NmsBridge nms, int animation, int frame, boolean withGlide) {
+    long[] carrierUnits(org.joml.Vector3f offset) {
+        double[] at = carrierAt(offset);
+        return new long[]{Math.round(at[0] * NmsBridge.STEP), Math.round(at[1] * NmsBridge.STEP), Math.round(at[2] * NmsBridge.STEP)};
+    }
+
+    /**
+     * The packet that sends the carrier where a frame moving the whole model aims it, over the glide of the frame (put first
+     * when the client does not have it): a small move from where the client counts them, or a teleport when it is too far.
+     *
+     * @param from where the client counts the small moves of the carrier from
+     */
+    Object rootFramePacket(NmsBridge nms, int animation, int frame, boolean withGlide, long[] from) {
+        int frames = this.model.animations.get(animation).frames.length;
         Object[][] all = withGlide ? this.rootGlidePackets : this.rootPackets;
-        Object[] packets = all[animation];
-        if (packets == null) {
-            packets = all[animation] = new Object[this.model.animations.get(animation).frames.length];
+        long[][][] froms = withGlide ? this.rootGlideFroms : this.rootFroms;
+        if (all[animation] == null) {
+            all[animation] = new Object[frames];
+            froms[animation] = new long[frames][];
         }
-        if (packets[frame] == null) {
-            DisplayAnimation.Frame played = this.model.animations.get(animation).frames[frame];
-            double[] at = carrierAt(played.root());
-            Object teleport = nms.teleportPacket(this.carrierId, at[0], at[1], at[2], (float) at[3], (float) at[4]);
-            packets[frame] = withGlide ? nms.bundle(List.of(nms.dataPacket(this.carrierId, nms.teleportDurationValues(played.over())), teleport))
-                    : teleport;
+        if (all[animation][frame] != null && java.util.Arrays.equals(froms[animation][frame], from)) {
+            return all[animation][frame];
         }
-        return packets[frame];
+        DisplayAnimation.Frame played = this.model.animations.get(animation).frames[frame];
+        long[] to = carrierUnits(played.aim());
+        Object move = from == null ? null : nms.stepPacket(this.carrierId, to[0] - from[0], to[1] - from[1], to[2] - from[2]);
+        if (move == null) {
+            double[] at = carrierAt(played.aim());
+            move = nms.teleportPacket(this.carrierId, at[0], at[1], at[2], (float) at[3], (float) at[4]);
+        }
+        Object packet = withGlide ? nms.bundle(List.of(nms.dataPacket(this.carrierId, nms.teleportDurationValues(played.glide())), move)) : move;
+        all[animation][frame] = packet;
+        froms[animation][frame] = from;
+        return packet;
+    }
+
+    /**
+     * Where a client counts the small moves of the carrier from once it was sent {@link #rootFramePacket}: a teleport leaves
+     * it where it was.
+     */
+    long[] rootFrameFrom(NmsBridge nms, int animation, int frame, long[] from) {
+        long[] to = carrierUnits(this.model.animations.get(animation).frames[frame].aim());
+        return from != null && nms.steps(to[0] - from[0], to[1] - from[1], to[2] - from[2]) ? to : from;
     }
 
     /**

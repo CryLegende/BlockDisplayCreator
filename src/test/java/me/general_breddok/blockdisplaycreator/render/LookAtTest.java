@@ -65,7 +65,7 @@ class LookAtTest {
     }
 
     private static DisplayAnimation.Frame frame(int at, int over, int part, Transformation target) {
-        return new DisplayAnimation.Frame(at, over, new int[]{part}, new List<?>[1], new List<?>[1], new Transformation[]{target}, null, 1, 1, null);
+        return new DisplayAnimation.Frame(at, over, new int[]{part}, new List<?>[1], new List<?>[1], new Transformation[]{target}, null, 1, 1);
     }
 
     @Test

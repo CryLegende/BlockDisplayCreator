@@ -289,7 +289,7 @@ final class DisplayModel {
         this.viewBelow = model.viewBelow;
         this.visibleIf = model.visibleIf;
         this.bounds = model.bounds;
-        // worked out on the animations as written: lighter ones only leave out frames, never add a pose
+        // worked out on the animations as written: a curve goes through their poses, it changes no other field
         this.varying = model.varying;
         this.lookAt = model.lookAt;
         this.deltaParts = loopParts(this.animations, this.varying, this.lookAt, model.elements.size(), true);
@@ -307,10 +307,9 @@ final class DisplayModel {
         this.attentionChunks = attentionChunks(this.animations, this.approaches, this.lookAt);
         this.distanceLoops = distanceLoops(this.animations, false);
         this.distanceRooted = distanceLoops(this.animations, true);
-        // frames moving the whole model are kept as they are by the lighter animations
         this.carried = model.carried;
         this.carrierType = model.carrierType;
-        this.carrierGlide = model.carrierGlide;
+        this.carrierGlide = carrierGlide(this.animations);
         this.lift = model.lift;
         this.rootReach = model.rootReach;
         this.spin = model.spin;
@@ -443,7 +442,7 @@ final class DisplayModel {
                 if (animation.rooted && (animation.trigger == DisplayAnimation.Trigger.LOOP) == loops) {
                     for (DisplayAnimation.Frame frame : animation.frames) {
                         if (frame.root() != null) {
-                            return frame.over();
+                            return frame.glide();
                         }
                     }
                 }
@@ -745,19 +744,28 @@ final class DisplayModel {
     }
 
     /**
+     * How far under the lowest place its frames take it to the whole model may be sent on its way, in blocks: a client
+     * is told to go a little further than the end of each piece of a curve (see {@link Curves}).
+     */
+    static final float UNDER_FLOOR = 1f / 16;
+
+    /**
      * How much higher than the model its carrier stands (see {@link #lift}): the deepest its {@code root} frames take it
      * under its floor, raised to the next 64th of a block with one more, 0 when none goes under it.
      */
     private static float lift(List<DisplayAnimation> animations) {
-        float lowest = 0;
+        float deepest = 0;
+        boolean curved = false;
         for (DisplayAnimation animation : animations) {
             for (DisplayAnimation.Frame frame : animation.frames) {
                 if (frame.root() != null) {
-                    lowest = Math.min(lowest, frame.root().y);
+                    deepest = Math.max(deepest, -frame.root().y);
+                    curved |= animation.curved;
                 }
             }
         }
-        return lowest < 0 ? (float) Math.ceil(-lowest * 64 + 1) / 64f : 0f;
+        deepest += curved ? UNDER_FLOOR : 0;
+        return deepest > 0 ? (float) Math.ceil(deepest * 64 + 1) / 64f : 0f;
     }
 
     /**

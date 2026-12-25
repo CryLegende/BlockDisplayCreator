@@ -154,7 +154,7 @@ public final class DisplayRenderer implements Listener {
      */
     private final Deque<String> toRead = new ArrayDeque<>();
     /**
-     * What {@link AnimationOptimizer} keeps of each animation, by block and animation: the fingerprint of the
+     * What {@link Curves} keeps of each animation, by block and animation: the fingerprint of the
      * animation it was worked out for, a tab, then the frames kept. Saved in {@link #OPTIMISED_FILE}.
      */
     private final Map<String, String> optimised = new ConcurrentHashMap<>();
@@ -272,6 +272,12 @@ public final class DisplayRenderer implements Listener {
          * stand at the position of a placed block.
          */
         final Map<PlacedDisplay, int[]> sentModels = new HashMap<>();
+        /**
+         * The blocks whose carrier this client counts the small moves of from another place than the others do (an animation
+         * played for him alone, a loop too far from him, a block he was sent between two frames), and that place, until a
+         * frame everyone gets takes him back with them.
+         */
+        final Map<PlacedDisplay, long[]> strays = new HashMap<>(2);
         UUID world;
         int chunkX;
         int chunkZ;
@@ -934,7 +940,7 @@ public final class DisplayRenderer implements Listener {
                     : placed.model.composesLook[i] ? ", keeps the look"
                     : animation.trigger == DisplayAnimation.Trigger.LOOP ? ", look parts at rest" : ", stops the look";
             names.add(animation.name + " (" + animation.trigger.name().toLowerCase(java.util.Locale.ROOT) + ", " + animation.duration + " ticks"
-                    + (animation.eased > 0 ? ", eased: " + animation.eased + " more frames" : "") + look + ")");
+                    + (animation.written > 0 ? ", " + animation.frames.length + " frames for the " + animation.written + " of its file" : "") + look + ")");
         }
         return Map.entry(placed.modelName, names);
     }
@@ -3189,7 +3195,8 @@ public final class DisplayRenderer implements Listener {
         if (!BooleanConfigValue.ANIMATION_OPTIMISATION || model.animations.isEmpty()) {
             return model;
         }
-        Set<Integer> mixed = AnimationOptimizer.mixed(model.animations);
+        Set<Integer> mixed = Curves.mixed(model.animations);
+        boolean rootMixed = Curves.rootMixed(model.animations);
         List<DisplayAnimation> animations = new ArrayList<>(model.animations);
         Map<String, String> missing = new LinkedHashMap<>();
         boolean changed = false;
@@ -3198,15 +3205,15 @@ public final class DisplayRenderer implements Listener {
             if (!animation.optimisable) {
                 continue;
             }
-            String print = AnimationOptimizer.fingerprint(animation, model.elements, mixed);
+            String print = Curves.fingerprint(animation, model.elements, mixed, rootMixed);
             String cached = this.optimised.get(name + '\t' + animation.name);
             if (cached == null || !cached.startsWith(print + '\t')) {
                 missing.put(animation.name, print);
                 continue;
             }
-            List<AnimationOptimizer.Kept> kept = AnimationOptimizer.decode(cached.substring(print.length() + 1));
-            if (kept != null && !kept.isEmpty()) {
-                animations.set(i, animation.with(kept, this.nms));
+            List<Curves.Fit> pieces = Curves.decode(cached.substring(print.length() + 1));
+            if (pieces != null) {
+                animations.set(i, animation.with(pieces, model.elements, mixed, rootMixed, this.nms));
                 changed = true;
             }
         }
@@ -3219,14 +3226,15 @@ public final class DisplayRenderer implements Listener {
                     if (print == null) {
                         continue;
                     }
-                    String kept;
+                    String pieces;
                     try {
-                        kept = AnimationOptimizer.encode(AnimationOptimizer.optimise(animation, original.elements, mixed));
+                        pieces = Curves.encode(Curves.fit(animation, original.elements, mixed, rootMixed));
                     } catch (RuntimeException e) {
-                        this.plugin.getLogger().log(Level.WARNING, "Could not lighten the animation " + animation.name + " of the custom block " + name, e);
-                        kept = "=";
+                        this.plugin.getLogger().log(Level.WARNING, "Could not smooth the animation " + animation.name + " of the custom block " + name
+                                + ": it plays as written", e);
+                        pieces = "-";
                     }
-                    results.put(name + '\t' + animation.name, print + '\t' + kept);
+                    results.put(name + '\t' + animation.name, print + '\t' + pieces);
                 }
                 if (this.plugin.isEnabled()) {
                     Bukkit.getScheduler().runTask(this.plugin, () -> {
@@ -3289,8 +3297,8 @@ public final class DisplayRenderer implements Listener {
         long before = 0;
         long after = 0;
         for (int i = 0; i < original.animations.size(); i++) {
-            before += AnimationOptimizer.updates(original.animations.get(i));
-            after += AnimationOptimizer.updates(lighter.animations.get(i));
+            before += Curves.updates(original.animations.get(i));
+            after += Curves.updates(lighter.animations.get(i));
         }
         if (after < before) {
             this.lightened++;
@@ -3389,6 +3397,7 @@ public final class DisplayRenderer implements Listener {
     private void withhold(Viewer viewer, PlacedDisplay placed) {
         viewer.shown.remove(placed);
         placed.viewers.remove(viewer);
+        viewer.strays.remove(placed);
         viewer.forgetNear(placed);
         if (placed.viewers.isEmpty()) {
             this.looping.remove(placed);
@@ -3677,8 +3686,20 @@ public final class DisplayRenderer implements Listener {
             // the whole model where the frames he gets have taken it: those played for him alone, or those of everyone;
             // the spinning parts turned as far as the spin has them
             int glide = placed.carrierGlide >= 0 ? placed.carrierGlide : placed.model.carrierGlide;
-            this.nms.send(viewer.player, placed.spawnPacket(this.nms, own != null && own.rootMoved ? own.rootTarget
-                    : placed.rootTarget(this.tick, restLoops(viewer, placed)), glide, spins ? placed.model.spin.angle(this.tick) : Float.NaN));
+            org.joml.Vector3f root = own != null && own.rootMoved ? own.rootTarget : placed.rootTarget(this.tick, restLoops(viewer, placed));
+            this.nms.send(viewer.player, placed.spawnPacket(this.nms, root, glide, spins ? placed.model.spin.angle(this.tick) : Float.NaN));
+            if (placed.carrierId >= 0) {
+                // his client counts the small moves of the carrier from where it got it
+                long[] from = placed.carrierUnits(root);
+                if (placed.viewers.size() == 1) {
+                    placed.carrierFrom = from;
+                }
+                if (java.util.Arrays.equals(from, placed.carrierFrom)) {
+                    viewer.strays.remove(placed);
+                } else {
+                    viewer.strays.put(placed, from);
+                }
+            }
             if (spins) {
                 this.spinning.add(placed);
             }
@@ -4735,9 +4756,11 @@ public final class DisplayRenderer implements Listener {
                             DisplayAnimation.Frame played = animation.frames[frame];
                             if (played.root() != null && play.placed.carrierId >= 0) {
                                 if (sees) {
-                                    boolean withGlide = play.carrierGlide != played.over();
-                                    this.nms.send(viewer.player, play.placed.rootFramePacket(this.nms, play.animation, frame, withGlide));
-                                    play.carrierGlide = played.over();
+                                    boolean withGlide = play.carrierGlide != played.glide();
+                                    long[] from = viewer.strays.getOrDefault(play.placed, play.placed.carrierFrom);
+                                    this.nms.send(viewer.player, play.placed.rootFramePacket(this.nms, play.animation, frame, withGlide, from));
+                                    viewer.strays.put(play.placed, play.placed.rootFrameFrom(this.nms, play.animation, frame, from));
+                                    play.carrierGlide = played.glide();
                                 }
                                 play.rootMoved = true;
                                 play.rootTarget = played.root();
@@ -4897,12 +4920,13 @@ public final class DisplayRenderer implements Listener {
     }
 
     /**
-     * Sends the players who see a block the teleport of its carrier a frame moving the whole model makes, with the
-     * glide of the frame only when they do not all have it already.
+     * Sends the players who see a block the move of its carrier a frame moving the whole model makes, with the glide of
+     * the frame only when they do not all have it already.
      */
     private void moveCarrier(PlacedDisplay placed, int index, int frame, DisplayAnimation.Frame played) {
-        boolean withGlide = placed.carrierGlide != played.over();
-        Object packet = placed.rootFramePacket(this.nms, index, frame, withGlide);
+        boolean withGlide = placed.carrierGlide != played.glide();
+        long[] from = placed.carrierFrom;
+        Object packet = placed.rootFramePacket(this.nms, index, frame, withGlide, from);
         boolean skipped = false;
         DisplayAnimation animation = placed.model.animations.get(index);
         boolean holding = animation.distance > 0 && !this.comingBack.isEmpty();
@@ -4910,13 +4934,25 @@ public final class DisplayRenderer implements Listener {
             if (!placed.privateFor.isEmpty() && placed.privateFor.contains(viewer.player.getUniqueId())
                     || animation.distance > 0 && !plays(viewer, placed, index) || holding && held(viewer, placed, index)) {
                 skipped = true;
+                viewer.strays.putIfAbsent(placed, from);
                 continue;
             }
-            this.nms.send(viewer.player, packet);
+            long[] own = viewer.strays.isEmpty() ? null : viewer.strays.remove(placed);
+            if (own == null || java.util.Arrays.equals(own, from)) {
+                this.nms.send(viewer.player, packet);
+                continue;
+            }
+            // from where his client has it: he is with the others again, unless it took a teleport
+            this.nms.send(viewer.player, placed.rootFramePacket(this.nms, index, frame, withGlide, own));
+            long[] now = placed.rootFrameFrom(this.nms, index, frame, own);
+            if (now == own) {
+                viewer.strays.put(placed, own);
+            }
         }
+        placed.carrierFrom = placed.rootFrameFrom(this.nms, index, frame, from);
         if (withGlide) {
             // those left out keep the glide they had
-            placed.carrierGlide = skipped ? -1 : played.over();
+            placed.carrierGlide = skipped ? -1 : played.glide();
         }
     }
 
@@ -4939,6 +4975,7 @@ public final class DisplayRenderer implements Listener {
         Object packet = placed.removePacket(this.nms);
         for (Viewer viewer : placed.viewers) {
             viewer.shown.remove(placed);
+            viewer.strays.remove(placed);
             viewer.forgetNear(placed);
             if (viewer.player.isOnline()) {
                 this.nms.send(viewer.player, packet);
@@ -4967,6 +5004,7 @@ public final class DisplayRenderer implements Listener {
         viewer.shown.clear();
         viewer.guarded.clear();
         viewer.withheld.clear();
+        viewer.strays.clear();
         viewer.forgetAllNear();
         viewer.stale = true;
     }
@@ -5011,6 +5049,7 @@ public final class DisplayRenderer implements Listener {
             if (!inRange(viewer, placed, HEIGHT_MARGIN)) {
                 iterator.remove();
                 placed.viewers.remove(viewer);
+                viewer.strays.remove(placed);
                 viewer.forgetNear(placed);
                 unsent(viewer, placed);
                 if (placed.viewers.isEmpty()) {
