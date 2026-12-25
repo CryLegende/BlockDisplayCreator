@@ -74,7 +74,7 @@ When an animation that also moves parts of a loop ends (a click, one played for 
 For a player with reduced effects:
 
 - The loops are not sent to him, nor their particles, nor the `spin`: each model stands as it is at rest. Only a loop that carries a content goes on: one without a `distance` that shows and hides texts (the lines of a character, one after the other). A loop that only brings a model to life takes a `distance` when it shows and hides texts.
-- The models are sent to him from `reduced-effects-distance` (`config.yml`, 0.5 by default) of the distance the others are sent them from, above and below too, never less than 16 blocks (or their own distance when it is shorter): who he talks to and what he opens is always there. The distances are counted in whole chunks, as for the others.
+- The models are sent to him from `reduced-effects-distance` (`config.yml`, 0.5 by default) of the distance the others are sent them from, above and below too, never less than 16 blocks (or their own distance when it is shorter): who he talks to and what he opens is always there. It is measured in blocks, looked at again every 4 blocks he walks, where the others are sent whole chunks.
 - What he sets off plays in full: a click, an opening, a character who greets him, an animation played for him alone, seen from as far as by the others. Heads still turn towards him, and the sounds stay.
 - When an animation ends, the parts it moved go back to rest, where the loops take them back for the others.
 
