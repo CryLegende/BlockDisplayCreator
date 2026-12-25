@@ -744,12 +744,6 @@ final class DisplayModel {
     }
 
     /**
-     * How far under the lowest place its frames take it to the whole model may be sent on its way, in blocks: a client
-     * is told to go a little further than the end of each piece of a curve (see {@link Curves}).
-     */
-    static final float UNDER_FLOOR = 1f / 16;
-
-    /**
      * How much higher than the model its carrier stands (see {@link #lift}): the deepest its {@code root} frames take it
      * under its floor, raised to the next 64th of a block with one more, 0 when none goes under it.
      */
@@ -764,7 +758,7 @@ final class DisplayModel {
                 }
             }
         }
-        deepest += curved ? UNDER_FLOOR : 0;
+        deepest += curved ? CurveFitter.UNDER_FLOOR : 0;
         return deepest > 0 ? (float) Math.ceil(deepest * 64 + 1) / 64f : 0f;
     }
 

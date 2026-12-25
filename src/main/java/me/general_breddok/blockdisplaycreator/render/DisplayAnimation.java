@@ -595,9 +595,9 @@ final class DisplayAnimation {
      * The same animation drawn with other frames: the pieces worked out for its curves (see {@link Curves}). Itself when
      * they are not for it.
      */
-    DisplayAnimation with(List<Curves.Fit> fits, List<DisplayModel.Element> elements, Set<Integer> mixed, boolean rootMixed, NmsBridge nms) {
-        List<Curves.Channel> channels = Curves.channels(this, elements, mixed, rootMixed);
-        List<Curves.Motion> motions = channels == null ? null : Curves.motions(channels, fits, this.trigger == Trigger.LOOP, this.duration, this.curved);
+    DisplayAnimation with(List<CurveFitter.Fit> fits, List<DisplayModel.Element> elements, Set<Integer> mixed, boolean rootMixed, NmsBridge nms) {
+        List<CurveFitter.Channel> channels = Curves.channels(this, elements, mixed, rootMixed);
+        List<CurveFitter.Motion> motions = channels == null ? null : CurveFitter.motions(channels, fits, this.trigger == Trigger.LOOP, this.duration, this.curved);
         if (motions == null) {
             return this;
         }

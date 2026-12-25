@@ -25,16 +25,16 @@ class CurvesTest {
     /**
      * Frames of one part, or of the whole model, each start, length and pose.
      */
-    private static Curves.Motion motion(boolean loop, int duration, boolean root, int[] at, int[] over, double[]... poses) {
+    private static CurveFitter.Motion motion(boolean loop, int duration, boolean root, int[] at, int[] over, double[]... poses) {
         double[][][] targets = new double[at.length][][];
         for (int e = 0; e < at.length; e++) {
             targets[e] = new double[][]{poses[e]};
         }
-        return new Curves.Motion(new Curves.Channel(root ? new int[0] : new int[]{1}, at, over, targets, new double[][]{REST},
+        return new CurveFitter.Motion(new CurveFitter.Channel(root ? new int[0] : new int[]{1}, at, over, targets, new double[][]{REST},
                 new double[][][]{root ? new double[][]{{0, 0, 0}} : CUBE}, false), loop, duration, true);
     }
 
-    private static double[][] client(Curves.Motion motion, List<Curves.Drawn> drawn, int part, java.util.function.IntUnaryOperator late) {
+    private static double[][] client(CurveFitter.Motion motion, List<CurveFitter.Drawn> drawn, int part, java.util.function.IntUnaryOperator late) {
         return client(motion, drawn, part, late, 2);
     }
 
@@ -42,7 +42,7 @@ class CurvesTest {
      * Where a client draws a part at every quarter of a tick over a round of a loop (the first is 0), or once from rest, each
      * packet {@code late} ticks after its time.
      */
-    private static double[][] client(Curves.Motion motion, List<Curves.Drawn> drawn, int part, java.util.function.IntUnaryOperator late, int round) {
+    private static double[][] client(CurveFitter.Motion motion, List<CurveFitter.Drawn> drawn, int part, java.util.function.IntUnaryOperator late, int round) {
         int rounds = motion.loop ? round + 1 : 1;
         int first = motion.loop ? round * motion.length : 0;
         double[][] out = new double[4 * motion.length + 1][];
@@ -54,12 +54,12 @@ class CurvesTest {
         for (int q = 0; q <= 4 * (first + motion.length); q++) {
             double time = q / 4.0;
             while (next < rounds * drawn.size()) {
-                Curves.Drawn piece = drawn.get(next % drawn.size());
+                CurveFitter.Drawn piece = drawn.get(next % drawn.size());
                 double at = piece.at() + next / drawn.size() * motion.length + late.applyAsInt(next);
                 if (at > time) {
                     break;
                 }
-                double[] here = Curves.interpolate(from, to, glide == 0 ? 1 : (at - since) / glide);
+                double[] here = CurveFitter.interpolate(from, to, glide == 0 ? 1 : (at - since) / glide);
                 glide = piece.glide()[part];
                 from = glide == 0 ? piece.aim()[part] : here;
                 to = piece.aim()[part];
@@ -67,7 +67,7 @@ class CurvesTest {
                 next++;
             }
             if (q >= 4 * first) {
-                out[q - 4 * first] = Curves.interpolate(from, to, glide == 0 ? 1 : (time - since) / glide);
+                out[q - 4 * first] = CurveFitter.interpolate(from, to, glide == 0 ? 1 : (time - since) / glide);
             }
         }
         return out;
@@ -92,11 +92,11 @@ class CurvesTest {
     @Test
     void whatGoesUpThenDownNoLongerTurnsBackAtFullSpeed() {
         for (boolean root : new boolean[]{false, true}) {
-            Curves.Motion motion = motion(true, 60, root, new int[]{0, 30}, new int[]{30, 30}, up(2), up(0));
-            Curves.Fit fit = Curves.fit(motion);
+            CurveFitter.Motion motion = motion(true, 60, root, new int[]{0, 30}, new int[]{30, 30}, up(2), up(0));
+            CurveFitter.Fit fit = CurveFitter.fit(motion);
             assertNotNull(fit.at());
             assertTrue(fit.at().length <= 14, fit.at().length + " frames");
-            double[][] drawn = client(motion, Curves.draw(motion, fit), 0, k -> 0);
+            double[][] drawn = client(motion, CurveFitter.draw(motion, fit), 0, k -> 0);
             double[] jolt = jolt(drawn, true);
             // straight lines: 0.133 pixels a tick at once
             assertTrue(jolt[0] < 0.05, "changes by " + jolt[0]);
@@ -115,8 +115,8 @@ class CurvesTest {
 
     @Test
     void aMotionThatGoesOnKeepsItsSpeed() {
-        Curves.Motion motion = motion(false, 60, false, new int[]{0, 20, 40}, new int[]{20, 20, 20}, up(4), up(8), up(12));
-        double[][] drawn = client(motion, Curves.draw(motion, Curves.fit(motion)), 0, k -> 0);
+        CurveFitter.Motion motion = motion(false, 60, false, new int[]{0, 20, 40}, new int[]{20, 20, 20}, up(4), up(8), up(12));
+        double[][] drawn = client(motion, CurveFitter.draw(motion, CurveFitter.fit(motion)), 0, k -> 0);
         for (int q = 4 * 15; q < 4 * 45; q++) {
             assertTrue((drawn[q + 4][1] - drawn[q][1]) / PIXEL > 0.12, "slows down at " + q / 4.0);
         }
@@ -128,8 +128,8 @@ class CurvesTest {
     void aJumpStaysAJump() {
         double[] hidden = REST.clone();
         hidden[7] = hidden[8] = hidden[9] = 0.001;
-        Curves.Motion motion = motion(true, 80, false, new int[]{0, 20, 40}, new int[]{0, 10, 0}, REST, up(6), hidden);
-        List<Curves.Drawn> drawn = Curves.draw(motion, Curves.fit(motion));
+        CurveFitter.Motion motion = motion(true, 80, false, new int[]{0, 20, 40}, new int[]{0, 10, 0}, REST, up(6), hidden);
+        List<CurveFitter.Drawn> drawn = CurveFitter.draw(motion, CurveFitter.fit(motion));
         double[][] poses = client(motion, drawn, 0, k -> 0);
         assertEquals(1, poses[0][8], 1.0E-6);
         assertEquals(1, poses[4 * 39][8], 1.0E-6);
@@ -147,9 +147,9 @@ class CurvesTest {
         hidden[7] = hidden[8] = hidden[9] = 0.001;
         for (boolean curved : new boolean[]{true, false}) {
             // a puff that rises, then is gone
-            Curves.Motion rises = motion(false, 40, false, new int[]{0, 10, 20}, new int[]{10, 10, 0}, up(1), up(9), hidden);
-            Curves.Motion motion = new Curves.Motion(rises.channel, false, 40, curved);
-            List<Curves.Drawn> drawn = Curves.draw(motion, Curves.fit(motion));
+            CurveFitter.Motion rises = motion(false, 40, false, new int[]{0, 10, 20}, new int[]{10, 10, 0}, up(1), up(9), hidden);
+            CurveFitter.Motion motion = new CurveFitter.Motion(rises.channel, false, 40, curved);
+            List<CurveFitter.Drawn> drawn = CurveFitter.draw(motion, CurveFitter.fit(motion));
             assertEquals(20, drawn.get(drawn.size() - 1).at());
             assertEquals(0, drawn.get(drawn.size() - 1).over());
             assertEquals(0.001, client(motion, drawn, 0, k -> 0)[4 * motion.length][8], 1.0E-6);
@@ -159,15 +159,15 @@ class CurvesTest {
     @Test
     void aSlowWayBackGetsThere() {
         // too little between two ticks to be seen, but it adds up
-        Curves.Motion motion = motion(false, 40, false, new int[]{0, 7}, new int[]{7, 33}, up(0.12), up(0));
-        double[][] drawn = client(motion, Curves.draw(motion, Curves.fit(motion)), 0, k -> 0);
+        CurveFitter.Motion motion = motion(false, 40, false, new int[]{0, 7}, new int[]{7, 33}, up(0.12), up(0));
+        double[][] drawn = client(motion, CurveFitter.draw(motion, CurveFitter.fit(motion)), 0, k -> 0);
         assertEquals(0, drawn[4 * motion.length][1] / PIXEL, 0.013);
     }
 
     /**
      * Frames that draw a way (a height in pixels at each tick) in straight lines, no further from it than allowed.
      */
-    private static Curves.Channel channel(int part, double[] way, double allowed) {
+    private static CurveFitter.Channel channel(int part, double[] way, double allowed) {
         java.util.List<Integer> at = new java.util.ArrayList<>(List.of(0));
         while (at.get(at.size() - 1) < way.length - 1) {
             int from = at.get(at.size() - 1);
@@ -188,7 +188,7 @@ class CurvesTest {
             over[e] = at.get(e + 1) - at.get(e);
             targets[e][0] = up(16 * part + way[at.get(e + 1)]);
         }
-        return new Curves.Channel(new int[]{part}, at.stream().limit(n).mapToInt(t -> t).toArray(), over, targets, new double[][]{up(16 * part)}, new double[][][]{CUBE}, false);
+        return new CurveFitter.Channel(new int[]{part}, at.stream().limit(n).mapToInt(t -> t).toArray(), over, targets, new double[][]{up(16 * part)}, new double[][][]{CUBE}, false);
     }
 
     @Test
@@ -204,15 +204,15 @@ class CurvesTest {
             for (int t = 0; t < 40; t++) {
                 way[t] = high * Math.abs(Math.sin(Math.PI * leaps * t / 40)) * (1 - fades * t / 40);
             }
-            List<Curves.Channel> channels = List.of(channel(0, way, 0.1 + 0.3 * random.nextDouble()), channel(1, way, 0.1 + 0.3 * random.nextDouble()));
-            List<Curves.Fit> fits = Curves.fit(channels, false, 40, true);
+            List<CurveFitter.Channel> channels = List.of(channel(0, way, 0.1 + 0.3 * random.nextDouble()), channel(1, way, 0.1 + 0.3 * random.nextDouble()));
+            List<CurveFitter.Fit> fits = CurveFitter.fit(channels, false, 40, true);
             held += fits.stream().anyMatch(fit -> fit.holds() != null) ? 1 : 0;
             // as read again from the disk
             String kept = Curves.encode(fits);
             assertEquals(kept, Curves.encode(Curves.decode(kept)));
-            List<Curves.Motion> motions = Curves.motions(channels, Curves.decode(kept), false, 40, true);
-            double[][] body = client(motions.get(0), Curves.draw(motions.get(0), fits.get(0)), 0, k -> 0);
-            double[][] head = client(motions.get(1), Curves.draw(motions.get(1), fits.get(1)), 0, k -> 0);
+            List<CurveFitter.Motion> motions = CurveFitter.motions(channels, Curves.decode(kept), false, 40, true);
+            double[][] body = client(motions.get(0), CurveFitter.draw(motions.get(0), fits.get(0)), 0, k -> 0);
+            double[][] head = client(motions.get(1), CurveFitter.draw(motions.get(1), fits.get(1)), 0, k -> 0);
             for (int q = 0; q <= 4 * 40; q++) {
                 double apart = Math.abs(head[Math.min(q, head.length - 1)][1] - 1 - body[Math.min(q, body.length - 1)][1]) / PIXEL;
                 assertTrue(apart < 0.9, go + ": the head leaves the body by " + apart + " pixels at " + q / 4.0);
@@ -231,8 +231,8 @@ class CurvesTest {
             over[i] = 2;
             poses[i] = up(i % 2 == 0 ? 4 : 0);
         }
-        Curves.Motion motion = motion(true, 20, false, at, over, poses);
-        double[][] drawn = client(motion, Curves.draw(motion, Curves.fit(motion)), 0, k -> 0);
+        CurveFitter.Motion motion = motion(true, 20, false, at, over, poses);
+        double[][] drawn = client(motion, CurveFitter.draw(motion, CurveFitter.fit(motion)), 0, k -> 0);
         assertEquals(4, drawn[4 * 2][1] / PIXEL, 1.0E-6);
         assertEquals(0, drawn[4 * 4][1] / PIXEL, 1.0E-6);
     }
@@ -240,8 +240,8 @@ class CurvesTest {
     @Test
     void aPacketThatComesLateFindsThePartStillMoving() {
         for (boolean root : new boolean[]{false, true}) {
-            Curves.Motion motion = motion(true, 80, root, new int[]{0, 40}, new int[]{40, 40}, up(6), up(0));
-            List<Curves.Drawn> pieces = Curves.draw(motion, Curves.fit(motion));
+            CurveFitter.Motion motion = motion(true, 80, root, new int[]{0, 40}, new int[]{40, 40}, up(6), up(0));
+            List<CurveFitter.Drawn> pieces = CurveFitter.draw(motion, CurveFitter.fit(motion));
             double[][] onTime = client(motion, pieces, 0, k -> 0);
             double[][] late = client(motion, pieces, 0, k -> k % 2);
             for (int q = 0; q + 4 < onTime.length; q++) {
@@ -273,8 +273,8 @@ class CurvesTest {
                 targets[e][p] = pose;
             }
         }
-        Curves.Motion motion = new Curves.Motion(new Curves.Channel(new int[]{1, 2}, at, over, targets, rest, new double[][][]{CUBE, CUBE}, false), true, 64, true);
-        List<Curves.Drawn> pieces = Curves.draw(motion, Curves.fit(motion));
+        CurveFitter.Motion motion = new CurveFitter.Motion(new CurveFitter.Channel(new int[]{1, 2}, at, over, targets, rest, new double[][][]{CUBE, CUBE}, false), true, 64, true);
+        List<CurveFitter.Drawn> pieces = CurveFitter.draw(motion, CurveFitter.fit(motion));
         double[][] low = client(motion, pieces, 0, k -> 0);
         double[][] high = client(motion, pieces, 1, k -> 0);
         double curved = 0;
@@ -292,8 +292,8 @@ class CurvesTest {
      * How far the bottom of the higher part is from the top of the lower one, in pixels.
      */
     private static double apart(double[] low, double[] high) {
-        double[] a = Curves.place(low, new double[]{0, 1, 0});
-        double[] b = Curves.place(high, new double[]{0, 0, 0});
+        double[] a = CurveFitter.place(low, new double[]{0, 1, 0});
+        double[] b = CurveFitter.place(high, new double[]{0, 0, 0});
         return Math.sqrt(Math.pow(a[0] - b[0], 2) + Math.pow(a[1] - b[1], 2) + Math.pow(a[2] - b[2], 2)) / PIXEL;
     }
 
@@ -319,13 +319,13 @@ class CurvesTest {
                 poses[e][6] = Math.cos(angle / 2);
             }
             int duration = Math.max(time, at[count - 1] + 1) + random.nextInt(10);
-            Curves.Motion motion = motion(loop, duration, root, at, over, poses);
-            Curves.Fit fit = Curves.fit(motion);
-            List<Curves.Fit> back = Curves.decode(Curves.encode(List.of(fit)));
+            CurveFitter.Motion motion = motion(loop, duration, root, at, over, poses);
+            CurveFitter.Fit fit = CurveFitter.fit(motion);
+            List<CurveFitter.Fit> back = Curves.decode(Curves.encode(List.of(fit)));
             assertEquals(1, back.size());
             assertArrayEquals(fit.at(), back.get(0).at());
             assertArrayEquals(fit.over(), back.get(0).over());
-            List<Curves.Drawn> pieces = Curves.draw(motion, fit);
+            List<CurveFitter.Drawn> pieces = CurveFitter.draw(motion, fit);
             for (int i = 0; i + 1 < pieces.size(); i++) {
                 assertTrue(pieces.get(i).at() <= pieces.get(i + 1).at());
             }
@@ -356,10 +356,10 @@ class CurvesTest {
     @Test
     void withoutTheCurveTheLinesStayStraight() {
         double[][][] targets = {{up(2)}, {up(4)}, {up(6)}, {up(0)}};
-        Curves.Motion motion = new Curves.Motion(new Curves.Channel(new int[]{1}, new int[]{0, 10, 20, 30}, new int[]{10, 10, 10, 30}, targets, new double[][]{REST},
+        CurveFitter.Motion motion = new CurveFitter.Motion(new CurveFitter.Channel(new int[]{1}, new int[]{0, 10, 20, 30}, new int[]{10, 10, 10, 30}, targets, new double[][]{REST},
                 new double[][][]{CUBE}, false), true, 60, false);
-        Curves.Fit fit = Curves.fit(motion);
-        double[][] drawn = client(motion, Curves.draw(motion, fit), 0, k -> 0);
+        CurveFitter.Fit fit = CurveFitter.fit(motion);
+        double[][] drawn = client(motion, CurveFitter.draw(motion, fit), 0, k -> 0);
         assertEquals(3, drawn[4 * 15][1] / PIXEL, 0.3);
         assertEquals(3, drawn[4 * 45][1] / PIXEL, 0.3);
     }

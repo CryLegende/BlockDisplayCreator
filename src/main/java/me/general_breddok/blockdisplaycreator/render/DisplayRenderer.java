@@ -3211,7 +3211,7 @@ public final class DisplayRenderer implements Listener {
                 missing.put(animation.name, print);
                 continue;
             }
-            List<Curves.Fit> pieces = Curves.decode(cached.substring(print.length() + 1));
+            List<CurveFitter.Fit> pieces = Curves.decode(cached.substring(print.length() + 1));
             if (pieces != null) {
                 animations.set(i, animation.with(pieces, model.elements, mixed, rootMixed, this.nms));
                 changed = true;
