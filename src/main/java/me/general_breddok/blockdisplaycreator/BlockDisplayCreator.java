@@ -40,6 +40,7 @@ import me.general_breddok.blockdisplaycreator.listener.skyblock.superior.Superio
 import me.general_breddok.blockdisplaycreator.metrics.BlockDisplayCreatorMetrics;
 import me.general_breddok.blockdisplaycreator.metrics.PluginMetrics;
 import me.general_breddok.blockdisplaycreator.render.DisplayRenderer;
+import me.general_breddok.blockdisplaycreator.render.ReducedEffects;
 import me.general_breddok.blockdisplaycreator.service.CustomBlockServiceManager;
 import me.general_breddok.blockdisplaycreator.service.ServiceManager;
 import me.general_breddok.blockdisplaycreator.sound.SimplePlayableSound;
@@ -126,6 +127,10 @@ public final class BlockDisplayCreator extends JavaPlugin {
      * Shows the display entities of custom blocks through packets. Null on a server it does not support.
      */
     DisplayRenderer displayRenderer;
+    /**
+     * The players who asked for fewer effects (/bdc effects).
+     */
+    ReducedEffects reducedEffects;
     /**
      * The decorations of each island and their limit (island-decoration-limit in config.yml).
      */
@@ -225,11 +230,13 @@ public final class BlockDisplayCreator extends JavaPlugin {
 
         // before the renderer: they share the file of the chunks holding custom blocks
         this.islandDecorations = new me.general_breddok.blockdisplaycreator.island.IslandDecorations(this);
+        this.reducedEffects = new ReducedEffects(this);
         this.displayRenderer = DisplayRenderer.create(this);
 
         applyFiles(new ArrayList<>(), problems -> {
         });
         registerEvents();
+        this.reducedEffects.start();
         getServer().getPluginManager().registerEvents(this.islandDecorations, this);
         this.islandDecorations.start();
         this.islandDecorations.registerPlaceholders();
@@ -380,6 +387,7 @@ public final class BlockDisplayCreator extends JavaPlugin {
         if (this.islandDecorations != null) {
             this.islandDecorations.reloadSettings();
         }
+        this.reducedEffects.reloadSettings();
 
         this.customBlockStorage.readAll(found -> {
             if (this.displayRepairListener != null) {

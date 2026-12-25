@@ -64,6 +64,14 @@ animation-frame-deltas: true
 #back (applies at the next /bdc reload).   By def true
 loop-distance-freeze: true
 
+#A player who asked for fewer effects (/bdc effects reduce <player>, full for all of them again; kept with him, permission
+#bdc.command.effects, placeholder %customblock_effects%: full or reduced) has a lighter game: the loops of the models are not
+#sent to him, each model stays as it is at rest (a loop without a distance that shows and hides texts goes on), and the
+#models are sent to him from this share of the distance the others are sent them from. From 0 to 1: 1 keeps the distance,
+#0 leaves the 16 blocks within which a model is always sent. What he sets off (a click, an opening) plays in full.
+#Read again at /bdc reload.   By def 0.5
+reduced-effects-distance: 0.5
+
 #The most particles one entry of the particles of an animation shows at once, whatever its count: it keeps the games of the players
 #who see a block from drawing too many.   By def 64
 animation-particles-max: 64

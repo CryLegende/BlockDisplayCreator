@@ -973,7 +973,7 @@ public final class IslandDecorations implements Listener {
             return;
         }
         try {
-            DecorationPlaceholders expansion = new DecorationPlaceholders(this, this.plugin.getDescription().getVersion());
+            DecorationPlaceholders expansion = new DecorationPlaceholders(this, this.plugin.getReducedEffects(), this.plugin.getDescription().getVersion());
             expansion.register();
             this.registeredPlaceholders = expansion::unregister;
         } catch (RuntimeException | LinkageError e) {

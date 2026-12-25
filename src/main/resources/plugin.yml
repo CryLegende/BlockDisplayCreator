@@ -14,7 +14,7 @@ loadbefore:
 commands:
   blockdisplaycreator:
     description: Main command for BlockDisplayCreator
-    usage: /bdc <custom-block|import|animation|reload|erase>
+    usage: /bdc <custom-block|import|animation|settings|effects|reload|erasecbdata>
     aliases: [bdc]
 
   cb:
@@ -80,11 +80,16 @@ permissions:
       bdc.command.reload: true
       bdc.command.import: true
       bdc.command.animation: true
+      bdc.command.effects: true
       bdc.command.erasecbdata: true
 
 
   bdc.command.animation:
     description: Allows to play an animation of a placed custom block for some players or for everyone (/bdc animation)
+    default: op
+
+  bdc.command.effects:
+    description: Allows to give a player fewer effects, a lighter game, or all of them again (/bdc effects <reduce|full> <player>)
     default: op
 
   bdc.command.custom-block.*:

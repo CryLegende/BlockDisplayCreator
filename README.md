@@ -35,6 +35,7 @@ Branch `skyhand` of this fork. On top of the plugin above, custom blocks can be 
 - `/bdc import <number or link on block-display.com> <name> [click|loop|place] [turn]` creates the file of a block from a model of the site.
 - `/bdc animation play|stop|list ...` plays an animation of a placed block for chosen players or for everyone.
 - `/bdc custom-block place <block> <x> <y> <z> [world] [face] [yaw] [options]` places a block from a player, a command block or the console.
+- `/bdc effects reduce|full <player>` gives a player a lighter game, or everything back (see [Reduced effects](#reduced-effects)).
 - `island-decoration-limit` limits the decorations of each SuperiorSkyblock2 island, counted loaded or not (see [Decorations per island](#decorations-per-island)).
 
 Build: `mvn -o clean package` with a JDK 21 or newer; the unit tests run with it. The jar runs on Java 17 and later (`release` in `pom.xml`).
@@ -57,6 +58,19 @@ Most blocks have an empty central block (`central-material: AIR`): a player may 
 The frames of a loop only send each part what changed since the previous frame that moved it (`animation-frame-deltas` in `config.yml`, `true` by default, read again at `/bdc reload`): a field of the pose or the interpolation duration that is the same as in that frame is left out, and the client keeps it. The start of the interpolation always goes, and so does at least one field of the pose, as a client works out where it interpolates from when one is written. A part that another animation also moves, or that a `look-at` turns towards a player, is sent whole as before, and so is every part a client may not hold the previous frame for (a player who just came in range, an animation played for him alone, a block that was moved or resized): its next frame goes whole to everyone, then the deltas go on. `false` sends every frame whole. A frame that holds a part where the loop has already brought it sends that part nothing.
 
 When an animation that also moves parts of a loop ends (a click, one played for a player alone) or is stopped, those parts glide back to where the loop has them. A part the loop shows while the animation left it hidden (scaled down to nothing, below 0.004 block), or hides while it was shown, changes at once instead, where the loop has it, and waits there for the next frame of the loop that moves it: gliding would grow it or shrink it in front of the player, and an object swapped with its double with the enchantment glint would be seen twice. A part the loop itself grows out of nothing or shrinks away at that moment keeps gliding.
+
+## Reduced effects
+
+`/bdc effects reduce <player>` lightens the game of one player, for a small computer or a slow connection; `/bdc effects full <player>` gives him everything back. Permission `bdc.command.effects`. The choice is kept with the player and applies at once, without reconnecting. Run from the console, a success says nothing: the plugin whose button he clicked tells him.
+
+For a player with reduced effects:
+
+- The loops are not sent to him, nor their particles, nor the `spin`: each model stands as it is at rest. Only a loop that carries a content goes on: one without a `distance` that shows and hides texts (the lines of a character, one after the other). A loop that only brings a model to life takes a `distance` when it shows and hides texts.
+- The models are sent to him from `reduced-effects-distance` (`config.yml`, 0.5 by default) of the distance the others are sent them from, above and below too, never less than 16 blocks (or their own distance when it is shorter): who he talks to and what he opens is always there. The distances are counted in whole chunks, as for the others.
+- What he sets off plays in full: a click, an opening, a character who greets him, an animation played for him alone, seen from as far as by the others. Heads still turn towards him, and the sounds stay.
+- When an animation ends, the parts it moved go back to rest, where the loops take them back for the others.
+
+Nothing changes for the other players. `%customblock_effects%` (PlaceholderAPI) is `reduced` or `full`.
 
 ## Placing from the console
 

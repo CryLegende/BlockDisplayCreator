@@ -1226,6 +1226,10 @@ final class PlacedDisplay {
             org.joml.Vector3f after = loop ? animation.rootAfter(tick, -1) : animation.rootAfter(-1, this.lastFrame[a]);
             // a click playing goes before the loops, a loop before what ended
             int rank = loop ? 2 : a < this.startedAt.length && this.startedAt[a] >= 0 && this.startedAt[a] <= tick ? 3 : 1;
+            if (rank == 1 && this.model.atRest(skipLoops) && (skipLoops & this.model.rootedLoops) != 0) {
+                // back at rest since, where a loop he is not sent would have taken it
+                continue;
+            }
             if (after != null && rank >= best) {
                 target = after;
                 best = rank;
@@ -1674,6 +1678,10 @@ final class PlacedDisplay {
                     // a click playing goes before the loops, a loop before what ended
                     continue;
                 }
+                if (by == 1 && this.model.atRest(skipLoops) && this.model.idled[parts[p]]) {
+                    // back at rest since, where a loop he is not sent would have taken it
+                    continue;
+                }
                 // the last frame that moved the part, then, when it is still on its way, the one before: where it went from
                 boolean found = false;
                 for (int k = 0; k < frames.length; k++) {
@@ -2068,6 +2076,77 @@ final class PlacedDisplay {
             this.spawnPacket = nms.bundle(packets);
         }
         return this.spawnPacket;
+    }
+
+    // ---------- A player with reduced effects ----------
+
+    /**
+     * The packet that takes the parts of the loops a player is not sent ({@link DisplayModel#idled}) back to rest: when he
+     * stops being sent them, and when an animation that moved them ends, as the loops take them back for the others. His
+     * client is the only one it goes to: the frames of the others count on nothing it holds.
+     *
+     * @param ticks    the time they take to get there, 0 for at once
+     * @param unturned without the parts of the model's {@code look-at}: for a player they look at
+     * @param skip     the parts left out, null for none
+     * @param held     for each part, the pose his client holds it in (null for one not known), null for none known: one
+     *                 there already is left out, one shown there and hidden at rest, or the other way round, changes at
+     *                 once (see {@link #rejoinPacket})
+     * @return null when nothing is left to send
+     */
+    @org.jetbrains.annotations.Nullable
+    Object calmPacket(NmsBridge nms, int ticks, boolean unturned, boolean @org.jetbrains.annotations.Nullable [] skip,
+                      org.bukkit.util.Transformation @org.jetbrains.annotations.Nullable [] held) {
+        LookAt lookAt = unturned ? this.model.lookAt : null;
+        List<Object> parts = new ArrayList<>();
+        for (int part = 0; part < this.entityIds.length; part++) {
+            int varying = this.model.varying[part];
+            if (!this.model.idled[part] || varying == 0 || skip != null && skip[part] || lookAt != null && lookAt.turns(part)) {
+                continue;
+            }
+            org.bukkit.util.Transformation rest = this.model.elements.get(part).transformation();
+            org.bukkit.util.Transformation from = held == null ? null : held[part];
+            if (from != null && close(from.getTranslation(), rest.getTranslation()) && close(from.getScale(), rest.getScale())
+                    && close(from.getLeftRotation(), rest.getLeftRotation()) && close(from.getRightRotation(), rest.getRightRotation())) {
+                continue;
+            }
+            int over = from != null && this.model.shows(part, from) != this.model.shows(part, rest) ? 0 : ticks;
+            List<?> values = nms.poseValues(rest.getTranslation(), rest.getLeftRotation(), rest.getScale(), rest.getRightRotation(), over);
+            parts.add(nms.dataPacket(this.entityIds[part], nms.varyingValues(sent(nms, part, values), varying)));
+        }
+        return parts.isEmpty() ? null : nms.bundle(parts);
+    }
+
+    /**
+     * The packet that turns the spinning parts at once to an angle from their rest, for a client that may hold any glide:
+     * one who stops being sent the spin, or is sent it again.
+     *
+     * @param glide the glide they are given after, 0 for none
+     */
+    Object spinJumpPacket(NmsBridge nms, float angle, int glide) {
+        List<Object> packets = new ArrayList<>(this.model.spin.parts.length * 3);
+        for (int part : this.model.spin.parts) {
+            double[] pose = pose(this.model.elements.get(part).pitch());
+            packets.add(nms.dataPacket(this.entityIds[part], nms.teleportDurationValues(0)));
+            packets.add(nms.rotationPacket(this.entityIds[part], (float) pose[3] + angle, (float) pose[4]));
+            if (glide > 0) {
+                packets.add(nms.dataPacket(this.entityIds[part], nms.teleportDurationValues(glide)));
+            }
+        }
+        return nms.bundle(packets);
+    }
+
+    /**
+     * The packet that teleports the spinning parts where the block stands, turned as at rest: what follows, for a player who
+     * is not sent the spin, the teleports of an operator's move, which turn them as far as the spin has them.
+     */
+    Object spinRestPacket(NmsBridge nms) {
+        List<Object> packets = new ArrayList<>(this.model.spin.parts.length);
+        for (int part : this.model.spin.parts) {
+            double[] pose = this.model.carried(part) ? carrierAt(null) : pose(this.model.elements.get(part).pitch());
+            packets.add(nms.teleportPacket(this.entityIds[part], pose[0], pose[1] - (this.model.carried(part) ? 0 : sink(part)), pose[2],
+                    (float) pose[3], (float) pose(this.model.elements.get(part).pitch())[4]));
+        }
+        return nms.bundle(packets);
     }
 
     // ---------- A placement preview ----------

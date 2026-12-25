@@ -214,6 +214,7 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
             }
             case "import" -> importModel(sender, args);
             case "animation" -> animation(sender, args);
+            case "effects" -> effects(sender, args);
             case "settings" -> {
                 me.general_breddok.blockdisplaycreator.render.DisplayRenderer renderer = this.plugin.getDisplayRenderer();
                 if (renderer == null || renderer.gizmos() == null) {
@@ -574,6 +575,7 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
                     "import",
                     "animation",
                     "settings",
+                    "effects",
                     "erasecbdata",
                     "reload"
             ).filter(subcommand -> mayUse(sender, subcommand)).toList(), result);
@@ -582,6 +584,12 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
             return result;
         } else if (arg1.equals("animation")) {
             animationTab(args, lookingLocation, result);
+        } else if (arg1.equals("effects")) {
+            if (args.length == 2) {
+                StringUtil.copyPartialMatches(arg2, List.of("reduce", "full"), result);
+            } else if (args.length == 3) {
+                StringUtil.copyPartialMatches(arg3, Bukkit.getOnlinePlayers().stream().map(Player::getName).toList(), result);
+            }
         } else if (arg1.equals("settings")) {
             me.general_breddok.blockdisplaycreator.render.DisplayRenderer renderer = this.plugin.getDisplayRenderer();
             if (renderer != null && renderer.gizmos() != null) {
@@ -696,6 +704,7 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
                     || sender.hasPermission(DefaultPermissions.BDC.Command.BREAK_CB);
             case "import" -> sender.hasPermission(DefaultPermissions.BDC.Command.IMPORT);
             case "animation" -> sender.hasPermission(DefaultPermissions.BDC.Command.ANIMATION);
+            case "effects" -> sender.hasPermission(DefaultPermissions.BDC.Command.EFFECTS);
             case "settings" -> sender.hasPermission(me.general_breddok.blockdisplaycreator.render.GizmoManager.ADMIN_PERMISSION);
             case "erasecbdata" -> sender.hasPermission(DefaultPermissions.BDC.Command.ERASE_CB_DATA);
             case "reload" -> sender.hasPermission(DefaultPermissions.BDC.Command.RELOAD);
@@ -780,6 +789,34 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
                 }
             }));
         });
+    }
+
+    /**
+     * /bdc effects &lt;reduce|full&gt; &lt;player&gt;: fewer effects for a player, a lighter game, or all of them again (see
+     * {@link me.general_breddok.blockdisplaycreator.render.ReducedEffects}). The player is told nothing; run from the
+     * console, a success says nothing either, so that the plugin whose button he clicked tells him once.
+     */
+    private void effects(CommandSender sender, String[] args) {
+        if (!sender.hasPermission(DefaultPermissions.BDC.Command.EFFECTS)) {
+            ChatUtil.sendMessage(sender, "&cYou do not have permission to use this command");
+            return;
+        }
+        String asked = args.length == 3 ? args[1].toLowerCase(java.util.Locale.ROOT) : "";
+        if (!asked.equals("reduce") && !asked.equals("full")) {
+            ChatUtil.sendMessage(sender, "&6/bdc effects <reduce|full> <player>");
+            return;
+        }
+        Player target = Bukkit.getPlayerExact(args[2]);
+        if (target == null) {
+            ChatUtil.sendMessage(sender, "&cNo online player named '" + args[2] + "'.");
+            return;
+        }
+        boolean reduced = asked.equals("reduce");
+        this.plugin.getReducedEffects().set(target, reduced);
+        if (!(sender instanceof ConsoleCommandSender)) {
+            ChatUtil.sendMessage(sender, reduced ? "&aReduced effects for &e" + target.getName() + "&a: the models stand still and are sent from less far."
+                    : "&aAll the effects for &e" + target.getName() + "&a again.");
+        }
     }
 
     private static final String ANIMATION_USAGE = "&6/bdc animation play <player|selector|*> <animation> <x> <y> <z> [world]&7, "

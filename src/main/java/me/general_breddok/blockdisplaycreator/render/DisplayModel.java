@@ -240,6 +240,9 @@ final class DisplayModel {
         this.attentionChunks = attentionChunks(animations, this.approaches, lookAt);
         this.distanceLoops = distanceLoops(animations, false);
         this.distanceRooted = distanceLoops(animations, true);
+        this.rootedLoops = rootedLoops(animations);
+        this.idleLoops = idleLoops(animations, elements);
+        this.idled = idled(animations, this.idleLoops, elements.size());
         this.rootReach = rootReach(animations);
         this.name = definition.getName();
         this.viewDistance = viewDistance;
@@ -311,6 +314,114 @@ final class DisplayModel {
         this.lift = model.lift;
         this.rootReach = model.rootReach;
         this.spin = model.spin;
+        // as worked out on the animations as written
+        this.rootedLoops = model.rootedLoops;
+        this.idleLoops = model.idleLoops;
+        this.idled = model.idled;
+    }
+
+    // ---------- What a player with reduced effects is not sent ----------
+
+    /**
+     * Its loops a player with reduced effects is not sent ({@link ReducedEffects}), bit i for the animation i: all of them but
+     * those that carry a content (see {@link #carriesContent}). His client shows the parts they move at rest. None in a file
+     * of 64 animations or more.
+     */
+    final long idleLoops;
+    /**
+     * For each entity, whether one of the {@link #idleLoops} moves it, and no other loop.
+     */
+    final boolean[] idled;
+    /**
+     * Its loops that move the whole model, with a {@code distance} or not (bit i for the animation i, the first 64).
+     */
+    final long rootedLoops;
+    /**
+     * Beside the {@link #idleLoops} among the loops a player is not sent: his client shows what they move at rest whatever
+     * else has played, as an animation that ends takes it back there (for the others the loops take it back). The bit of
+     * a 64th animation, which a model with {@link #idleLoops} does not have.
+     */
+    static final long AT_REST = 1L << 63;
+
+    /**
+     * Whether, among the loops a player is not sent, some keep what they move at rest (see {@link #AT_REST}).
+     */
+    boolean atRest(long skipLoops) {
+        return this.idleLoops != 0 && (skipLoops & AT_REST) != 0;
+    }
+
+    private static long idleLoops(List<DisplayAnimation> animations, List<Element> elements) {
+        long loops = 0;
+        for (int i = 0; animations.size() < 64 && i < animations.size(); i++) {
+            DisplayAnimation animation = animations.get(i);
+            if (animation.trigger == DisplayAnimation.Trigger.LOOP && !carriesContent(animation.distance, animation.frames, elements)) {
+                loops |= 1L << i;
+            }
+        }
+        return loops;
+    }
+
+    private static boolean[] idled(List<DisplayAnimation> animations, long idleLoops, int parts) {
+        boolean[] idled = new boolean[parts];
+        for (boolean idle : new boolean[]{true, false}) {
+            for (int i = 0; idleLoops != 0 && i < animations.size(); i++) {
+                if (animations.get(i).trigger == DisplayAnimation.Trigger.LOOP && idle == ((idleLoops & 1L << i) != 0)) {
+                    for (int part : animations.get(i).touched) {
+                        idled[part] = idle;
+                    }
+                }
+            }
+        }
+        return idled;
+    }
+
+    private static long rootedLoops(List<DisplayAnimation> animations) {
+        long loops = 0;
+        for (int i = 0; i < animations.size() && i < 64; i++) {
+            if (animations.get(i).trigger == DisplayAnimation.Trigger.LOOP && animations.get(i).rooted) {
+                loops |= 1L << i;
+            }
+        }
+        return loops;
+    }
+
+    /**
+     * Whether a loop says something its model does not say at rest: it shows and hides texts (the lines of a character,
+     * one after the other), and its file gives it no {@code distance}, which would hold it still for those who stand
+     * further. At rest, all its lines would show together, or none. The other loops only bring the model to life: without
+     * them it is still what it shows.
+     *
+     * @param distance its {@code distance}, 0 for none
+     */
+    static boolean carriesContent(double distance, DisplayAnimation.Frame[] frames, List<Element> elements) {
+        for (int f = 0; distance <= 0 && f < frames.length; f++) {
+            for (int i = 0; i < frames[f].parts().length; i++) {
+                Element element = elements.get(frames[f].parts()[i]);
+                Transformation target = frames[f].targets()[i];
+                if (isText(element) && (target == null || isLegible(element, target) != isLegible(element, element.transformation()))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * How thick, in front of its origin, a text is taken to be (see {@link #shape}): what nothing else is.
+     */
+    private static final float TEXT_THICKNESS = 0.1f;
+
+    private static boolean isText(Element element) {
+        return element.shape() != null && !element.block() && element.shape()[5] == TEXT_THICKNESS;
+    }
+
+    /**
+     * Whether a text shows in a pose, rather than being scaled down out of sight (see {@link #SHOWS_NOTHING}).
+     */
+    private static boolean isLegible(Element text, Transformation pose) {
+        org.joml.Vector3f scale = pose.getScale();
+        float[] shape = text.shape();
+        return Math.min(Math.abs(scale.x) * (shape[3] - shape[0]), Math.abs(scale.y) * (shape[4] - shape[1])) >= SHOWS_NOTHING;
     }
 
     private static float rootReach(List<DisplayAnimation> animations) {
@@ -1249,7 +1360,7 @@ final class DisplayModel {
         }
         float halfWidth = (widest / 2f + 4) / 40f;
         float height = (lines * 10 + 4) / 40f;
-        return new float[]{-halfWidth, -0.1f, -0.1f, halfWidth, height, 0.1f};
+        return new float[]{-halfWidth, -0.1f, -0.1f, halfWidth, height, TEXT_THICKNESS};
     }
 
     /**

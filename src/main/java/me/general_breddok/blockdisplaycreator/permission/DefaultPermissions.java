@@ -18,6 +18,7 @@ public interface DefaultPermissions {
             String RELOAD = "bdc.command.reload";
             String IMPORT = "bdc.command.import";
             String ANIMATION = "bdc.command.animation";
+            String EFFECTS = "bdc.command.effects";
             String GIVE_CB = "bdc.command.custom-block.give";
             String BREAK_CB = "bdc.command.custom-block.break";
             String PLACE_CB = "bdc.command.custom-block.place";
