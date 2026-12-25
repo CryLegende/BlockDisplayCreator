@@ -7,6 +7,7 @@ import org.joml.Quaternionf;
 import org.joml.Vector3f;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -74,6 +75,15 @@ class LookAtTest {
         assertEquals(1, LookAt.head(new int[]{BEARD, HEAD}, NECK, MODEL));
         // no part on the neck: the closest one
         assertEquals(1, LookAt.head(new int[]{BEARD, HAT}, new Vector3f(0, 1.4f, -0.3f), MODEL));
+    }
+
+    @Test
+    void aRodThroughTheHeadIsNotTheHead() {
+        // the lightning rod of a copper golem: its block, larger than the head, holds the neck without standing on it
+        List<DisplayModel.Element> golem = new ArrayList<>(MODEL);
+        golem.add(element(pose(-0.5f, 0.75f, -0.5f, 1), true, true, new float[]{0, 0, 0, 1, 1, 1}));
+        assertEquals(1, LookAt.head(new int[]{golem.size() - 1, HEAD}, NECK, golem));
+        assertEquals(0, LookAt.head(new int[]{HEAD, golem.size() - 1}, NECK, golem));
     }
 
     @Test

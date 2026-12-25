@@ -202,7 +202,7 @@ final class LookAt {
     }
 
     /**
-     * How close to the pivot, in blocks, a part stands on it.
+     * How close to the pivot, in blocks, the middle of the bottom of a part that stands on it is.
      */
     private static final float ON_PIVOT = 0.1f;
     /**
@@ -212,7 +212,8 @@ final class LookAt {
 
     /**
      * Which of the parts stands on the pivot at rest, as its place among them: the largest of those that do (a head rather
-     * than its beard), else the one closest to it.
+     * than its scarf), else the one closest to it. What only holds the pivot does not stand on it: the lightning rod of a
+     * copper golem counts for the whole block it is drawn in, and bends on its own.
      */
     static int head(int[] parts, Vector3f pivot, List<DisplayModel.Element> elements) {
         int head = 0;
@@ -226,12 +227,7 @@ final class LookAt {
             float[] box = element.body() != null ? element.body() : element.block() ? new float[]{0, 0, 0, 1, 1, 1}
                     : new float[]{-0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f};
             Matrix4f matrix = matrix(element.transformation());
-            Vector3f at = matrix.invert(new Matrix4f()).transformPosition(new Vector3f(pivot));
-            if (!at.isFinite()) {
-                continue;
-            }
-            at.max(new Vector3f(box[0], box[1], box[2])).min(new Vector3f(box[3], box[4], box[5]));
-            float distance = matrix.transformPosition(at).distance(pivot);
+            float distance = matrix.transformPosition(new Vector3f((box[0] + box[3]) / 2, box[1], (box[2] + box[5]) / 2)).distance(pivot);
             float size = Math.abs(matrix.determinant3x3() * (box[3] - box[0]) * (box[4] - box[1]) * (box[5] - box[2]));
             if (distance <= ON_PIVOT ? closest > ON_PIVOT || size > largest : distance < closest) {
                 head = p;
