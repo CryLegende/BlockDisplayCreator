@@ -2380,9 +2380,8 @@ public final class DisplayRenderer implements Listener {
                 }
                 continue;
             }
-            int reach = displayTrackingRange(world);
-            // the first chunks whose middle is out of reach from anywhere in the chunk of a player
-            int away = (reach + 8) / 16 + 1;
+            // one chunk further than a player is sent: its middle is out of reach from anywhere in his own, and it is loaded
+            int away = radius(world) + 1;
             for (Player player : players) {
                 Location at = player.getLocation(this.here);
                 int chunkX = at.getBlockX() >> 4;
@@ -2390,7 +2389,7 @@ public final class DisplayRenderer implements Listener {
                 for (int[] side : SIDES) {
                     int x = chunkX + side[0] * away;
                     int z = chunkZ + side[1] * away;
-                    if (world.isChunkLoaded(x, z) && world.getChunkAt(x, z).isEntitiesLoaded() && isOutOfSight(players, (x << 4) + 8.5, (z << 4) + 8.5, reach)) {
+                    if (world.isChunkLoaded(x, z) && world.getChunkAt(x, z).isEntitiesLoaded() && isOutOfSight(players, (x << 4) + 8.5, (z << 4) + 8.5, defaultViewBlocks(world))) {
                         return world.getChunkAt(x, z);
                     }
                 }
