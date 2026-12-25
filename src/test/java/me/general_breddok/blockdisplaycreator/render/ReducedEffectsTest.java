@@ -35,7 +35,7 @@ class ReducedEffectsTest {
     }
 
     private static DisplayAnimation.Frame frame(int at, int part, Transformation target) {
-        return new DisplayAnimation.Frame(at, 8, new int[]{part}, new List<?>[1], new List<?>[1], new Transformation[]{target}, null, 1, 1, null);
+        return new DisplayAnimation.Frame(at, 8, new int[]{part}, new List<?>[1], new List<?>[1], new Transformation[]{target}, null, 1, 1);
     }
 
     private static boolean content(double distance, DisplayAnimation.Frame... frames) {

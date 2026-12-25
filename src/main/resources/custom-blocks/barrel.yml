@@ -119,6 +119,13 @@ sound:
 #    #cooldown: 30s
 #    #Length in ticks. A loop starts over after them.   By def the end of the last frame
 #    duration: 10
+#    #A curve goes through the frames: the parts slow down where their motion turns back, starts or stops, keep their speed where it
+#    #goes on, and a loop closes without a seam. Two frames, up then down, are enough for something that floats. A frame of no time
+#    #(over: 0) stays a jump and a quick shake (frames of a few ticks) stays sharp. false: straight lines at a constant speed from
+#    #one frame to the next, for a machine.   By def true (animation-easing in config.yml)
+#    #curves: false
+#    #The plugin works out by itself the fewest packets that draw it. false: the frames as they are written.   By def true
+#    #optimise: false
 #    frames:
 #        #Tick the frame starts at
 #      - at: 0

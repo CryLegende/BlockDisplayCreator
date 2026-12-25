@@ -5342,6 +5342,10 @@ public final class DisplayRenderer implements Listener {
             moveCarrier(placed, index, frame, played);
             return;
         }
+        for (Viewer viewer : calmed) {
+            // his client goes on counting the small moves of the carrier from where it has it
+            viewer.strays.putIfAbsent(placed, placed.carrierFrom);
+        }
         placed.viewers.removeAll(calmed);
         try {
             if (!placed.viewers.isEmpty()) {

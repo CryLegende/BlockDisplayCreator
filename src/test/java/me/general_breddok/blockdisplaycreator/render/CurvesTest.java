@@ -263,9 +263,11 @@ class CurvesTest {
                 assertTrue(nearest < 2, "trial " + trial + ": strays by " + nearest + " at " + t);
             }
             if (loop) {
-                double[][] again = client(motion, pieces, 0, k -> 0, 3);
-                for (int q = 0; q < drawn.length; q++) {
-                    assertEquals(drawn[q][1], again[q][1], 0.004, "trial " + trial + " does not close, at " + q / 4.0);
+                // once the client, which starts here from rest, has caught up with the loop
+                double[][] round = client(motion, pieces, 0, k -> 0, 6);
+                double[][] again = client(motion, pieces, 0, k -> 0, 7);
+                for (int q = 0; q < round.length; q++) {
+                    assertEquals(round[q][1], again[q][1], 0.004, "trial " + trial + " does not close, at " + q / 4.0);
                 }
             }
         }
