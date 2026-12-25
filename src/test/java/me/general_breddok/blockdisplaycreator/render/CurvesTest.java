@@ -142,6 +142,86 @@ class CurvesTest {
     }
 
     @Test
+    void aJumpThatEndsAnAnimationIsNotLost() {
+        double[] hidden = REST.clone();
+        hidden[7] = hidden[8] = hidden[9] = 0.001;
+        for (boolean curved : new boolean[]{true, false}) {
+            // a puff that rises, then is gone
+            Curves.Motion rises = motion(false, 40, false, new int[]{0, 10, 20}, new int[]{10, 10, 0}, up(1), up(9), hidden);
+            Curves.Motion motion = new Curves.Motion(rises.channel, false, 40, curved);
+            List<Curves.Drawn> drawn = Curves.draw(motion, Curves.fit(motion));
+            assertEquals(20, drawn.get(drawn.size() - 1).at());
+            assertEquals(0, drawn.get(drawn.size() - 1).over());
+            assertEquals(0.001, client(motion, drawn, 0, k -> 0)[4 * motion.length][8], 1.0E-6);
+        }
+    }
+
+    @Test
+    void aSlowWayBackGetsThere() {
+        // too little between two ticks to be seen, but it adds up
+        Curves.Motion motion = motion(false, 40, false, new int[]{0, 7}, new int[]{7, 33}, up(0.12), up(0));
+        double[][] drawn = client(motion, Curves.draw(motion, Curves.fit(motion)), 0, k -> 0);
+        assertEquals(0, drawn[4 * motion.length][1] / PIXEL, 0.013);
+    }
+
+    /**
+     * Frames that draw a way (a height in pixels at each tick) in straight lines, no further from it than allowed.
+     */
+    private static Curves.Channel channel(int part, double[] way, double allowed) {
+        java.util.List<Integer> at = new java.util.ArrayList<>(List.of(0));
+        while (at.get(at.size() - 1) < way.length - 1) {
+            int from = at.get(at.size() - 1);
+            int to = from + 1;
+            for (int end = to; end < way.length; end++) {
+                double off = 0;
+                for (int t = from; t <= end; t++) {
+                    off = Math.max(off, Math.abs(way[from] + (way[end] - way[from]) * (t - from) / (end - from) - way[t]));
+                }
+                to = off <= allowed ? end : to;
+            }
+            at.add(to);
+        }
+        int n = at.size() - 1;
+        double[][][] targets = new double[n][1][];
+        int[] over = new int[n];
+        for (int e = 0; e < n; e++) {
+            over[e] = at.get(e + 1) - at.get(e);
+            targets[e][0] = up(16 * part + way[at.get(e + 1)]);
+        }
+        return new Curves.Channel(new int[]{part}, at.stream().limit(n).mapToInt(t -> t).toArray(), over, targets, new double[][]{up(16 * part)}, new double[][][]{CUBE}, false);
+    }
+
+    @Test
+    void partsThatTouchStayTogetherWhateverTheirFrames() {
+        Random random = new Random(5);
+        int held = 0;
+        for (int go = 0; go < 200; go++) {
+            // a body that leaps, its head on it: the same way, each with frames of its own
+            double[] way = new double[41];
+            double high = 6 + random.nextInt(24);
+            double leaps = 1 + random.nextInt(3);
+            double fades = random.nextDouble();
+            for (int t = 0; t < 40; t++) {
+                way[t] = high * Math.abs(Math.sin(Math.PI * leaps * t / 40)) * (1 - fades * t / 40);
+            }
+            List<Curves.Channel> channels = List.of(channel(0, way, 0.1 + 0.3 * random.nextDouble()), channel(1, way, 0.1 + 0.3 * random.nextDouble()));
+            List<Curves.Fit> fits = Curves.fit(channels, false, 40, true);
+            held += fits.stream().anyMatch(fit -> fit.holds() != null) ? 1 : 0;
+            // as read again from the disk
+            String kept = Curves.encode(fits);
+            assertEquals(kept, Curves.encode(Curves.decode(kept)));
+            List<Curves.Motion> motions = Curves.motions(channels, Curves.decode(kept), false, 40, true);
+            double[][] body = client(motions.get(0), Curves.draw(motions.get(0), fits.get(0)), 0, k -> 0);
+            double[][] head = client(motions.get(1), Curves.draw(motions.get(1), fits.get(1)), 0, k -> 0);
+            for (int q = 0; q <= 4 * 40; q++) {
+                double apart = Math.abs(head[Math.min(q, head.length - 1)][1] - 1 - body[Math.min(q, body.length - 1)][1]) / PIXEL;
+                assertTrue(apart < 0.9, go + ": the head leaves the body by " + apart + " pixels at " + q / 4.0);
+            }
+        }
+        assertTrue(held > 20, held + " held");
+    }
+
+    @Test
     void aWingKeepsItsBeats() {
         int[] at = new int[10];
         int[] over = new int[10];

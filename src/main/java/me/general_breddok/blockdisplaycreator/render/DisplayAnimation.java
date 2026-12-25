@@ -597,15 +597,13 @@ final class DisplayAnimation {
      */
     DisplayAnimation with(List<Curves.Fit> fits, List<DisplayModel.Element> elements, Set<Integer> mixed, boolean rootMixed, NmsBridge nms) {
         List<Curves.Channel> channels = Curves.channels(this, elements, mixed, rootMixed);
-        if (channels == null || channels.size() != fits.size()) {
+        List<Curves.Motion> motions = channels == null ? null : Curves.motions(channels, fits, this.trigger == Trigger.LOOP, this.duration, this.curved);
+        if (motions == null) {
             return this;
         }
         List<Frame> out = new ArrayList<>();
         for (int c = 0; c < fits.size(); c++) {
-            if (!java.util.Arrays.equals(channels.get(c).parts, fits.get(c).parts())) {
-                return this;
-            }
-            out.addAll(Curves.frames(Curves.motion(this, channels.get(c)), fits.get(c), nms));
+            out.addAll(Curves.frames(motions.get(c), fits.get(c), nms));
         }
         if (out.isEmpty()) {
             // a frame that moves nothing holds the place of the animation
