@@ -286,6 +286,12 @@ public final class DisplayRenderer implements Listener {
          */
         boolean reduced;
         /**
+         * Where he stood the last time what he is shown was worked out: from how far he is sent the blocks, with reduced
+         * effects.
+         */
+        double lookedFromX;
+        double lookedFromZ;
+        /**
          * The blocks with a {@code look-at} or an {@code approach} animation this player is close to, and what he
          * was shown of them. Null until he comes close to one.
          */
@@ -4994,9 +5000,14 @@ public final class DisplayRenderer implements Listener {
         int y = location.getBlockY();
         if (!world.getUID().equals(viewer.world)) {
             forget(viewer);
-        } else if (!viewer.stale && chunkX == viewer.chunkX && chunkZ == viewer.chunkZ && Math.abs(y - viewer.y) < HEIGHT_STEP) {
+        } else if (!viewer.stale && chunkX == viewer.chunkX && chunkZ == viewer.chunkZ && Math.abs(y - viewer.y) < HEIGHT_STEP
+                && !hasWalked(viewer, location)) {
             return;
         }
+        viewer.lookedFromX = location.getX();
+        viewer.lookedFromZ = location.getZ();
+        // a block he sees is kept a little further for who walks around the limit, not for who just asked for fewer effects
+        int margin = viewer.reduced && viewer.stale ? 0 : HEIGHT_MARGIN;
         viewer.world = world.getUID();
         viewer.chunkX = chunkX;
         viewer.chunkZ = chunkZ;
@@ -5008,7 +5019,7 @@ public final class DisplayRenderer implements Listener {
         List<PlacedDisplay> leaving = null;
         for (Iterator<PlacedDisplay> iterator = viewer.shown.iterator(); iterator.hasNext(); ) {
             PlacedDisplay placed = iterator.next();
-            if (!inRange(viewer, placed, HEIGHT_MARGIN)) {
+            if (!inRange(viewer, placed, margin)) {
                 iterator.remove();
                 placed.viewers.remove(viewer);
                 viewer.forgetNear(placed);
@@ -5128,10 +5139,7 @@ public final class DisplayRenderer implements Listener {
      *               the limit does not get it again and again
      */
     private boolean inRange(Viewer viewer, PlacedDisplay placed, int margin) {
-        ReducedEffects closer = isSentCloser(viewer, placed) ? this.plugin.getReducedEffects() : null;
-        int radius = closer == null ? radius(placed)
-                : radius(placed.world, closer.distance(placed.viewDistance() > 0 ? placed.viewDistance() : defaultViewBlocks(placed.world)));
-        if (!inRange(placed.chunkX() - viewer.chunkX, placed.chunkZ() - viewer.chunkZ, radius)) {
+        if (!inRange(placed.chunkX() - viewer.chunkX, placed.chunkZ() - viewer.chunkZ, radius(placed))) {
             return false;
         }
         if (placed.model == null) {
@@ -5139,8 +5147,11 @@ public final class DisplayRenderer implements Listener {
         }
         int height = viewer.y - placed.y;
         int limit = height >= 0 ? placed.viewAbove() : placed.viewBelow();
-        if (closer != null && limit >= 0) {
-            limit = closer.distance(limit);
+        if (isSentCloser(viewer, placed)) {
+            if (!isClose(viewer, placed, margin)) {
+                return false;
+            }
+            limit = limit < 0 ? limit : this.plugin.getReducedEffects().distance(limit);
         }
         return limit < 0 || Math.abs(height) <= limit + margin;
     }
@@ -5444,8 +5455,33 @@ public final class DisplayRenderer implements Listener {
      * a block an animation plays on for him alone.
      */
     private static boolean isSentCloser(Viewer viewer, PlacedDisplay placed) {
-        return viewer.reduced && placed.model != null && (placed.shownFor == null || placed.shownFor.only == null)
+        return viewer.reduced && (placed.shownFor == null || placed.shownFor.only == null)
                 && (placed.privateFor.isEmpty() || !placed.privateFor.contains(viewer.player.getUniqueId()));
+    }
+
+    /**
+     * Whether a block is within the distance a player with reduced effects is sent it from: in blocks, where the others are
+     * sent it by whole chunks, as most of what a small computer has to draw stands in the chunks around it.
+     *
+     * @param margin more than 0 for a block he sees: it goes a little further than it came
+     */
+    private boolean isClose(Viewer viewer, PlacedDisplay placed, int margin) {
+        int distance = this.plugin.getReducedEffects().distance(placed.viewDistance() > 0 ? placed.viewDistance() : defaultViewBlocks(placed.world))
+                + (margin > 0 ? WALKED : 0);
+        double dx = placed.baseX + placed.shift[0] - viewer.lookedFromX;
+        double dz = placed.baseZ + placed.shift[2] - viewer.lookedFromZ;
+        return dx * dx + dz * dz <= (double) distance * distance;
+    }
+
+    /**
+     * How many blocks a player with reduced effects goes before what he is shown is worked out again.
+     */
+    private static final int WALKED = 4;
+
+    private static boolean hasWalked(Viewer viewer, Location to) {
+        double dx = to.getX() - viewer.lookedFromX;
+        double dz = to.getZ() - viewer.lookedFromZ;
+        return viewer.reduced && dx * dx + dz * dz >= WALKED * WALKED;
     }
 
     // ---------- Bookkeeping ----------
