@@ -616,27 +616,26 @@ final class PlacedDisplay {
      * other players see when theirs are still on the way, or in {@code minimum} ticks. Each part takes the last frame
      * of the loop that moved it, in this round or at the end of the one before, so no part waits for its next frame.
      *
-     * @param phase  the tick of the loop it is at
-     * @param turned whether the loop has played a whole round already
+     * @param phase the tick of the loop it is at
      * @return null when the loop moves nothing
      */
-    Object rejoinPacket(NmsBridge nms, int animation, int phase, boolean turned, int minimum) {
-        return rejoinPacket(nms, animation, phase, turned, minimum, false);
+    Object rejoinPacket(NmsBridge nms, int animation, int phase, int minimum) {
+        return rejoinPacket(nms, animation, phase, minimum, false);
     }
 
     /**
      * @param unturned without the parts of the model's {@code look-at}, for a player they look at
      */
-    Object rejoinPacket(NmsBridge nms, int animation, int phase, boolean turned, int minimum, boolean unturned) {
-        return rejoinPacket(nms, animation, phase, turned, minimum, unturned, null);
+    Object rejoinPacket(NmsBridge nms, int animation, int phase, int minimum, boolean unturned) {
+        return rejoinPacket(nms, animation, phase, minimum, unturned, null);
     }
 
     /**
      * @param skip the parts left out, null for none
      */
-    Object rejoinPacket(NmsBridge nms, int animation, int phase, boolean turned, int minimum, boolean unturned,
+    Object rejoinPacket(NmsBridge nms, int animation, int phase, int minimum, boolean unturned,
                         boolean @org.jetbrains.annotations.Nullable [] skip) {
-        return rejoinPacket(nms, animation, phase, turned, minimum, unturned, skip, null);
+        return rejoinPacket(nms, animation, phase, minimum, unturned, skip, null);
     }
 
     /**
@@ -645,7 +644,7 @@ final class PlacedDisplay {
      *             (gliding would shrink it or grow it, an object and its double with the glint seen together), and stays
      *             there until the next frame of the loop that moves it
      */
-    Object rejoinPacket(NmsBridge nms, int animation, int phase, boolean turned, int minimum, boolean unturned,
+    Object rejoinPacket(NmsBridge nms, int animation, int phase, int minimum, boolean unturned,
                         boolean @org.jetbrains.annotations.Nullable [] skip, org.bukkit.util.Transformation @org.jetbrains.annotations.Nullable [] held) {
         DisplayAnimation loop = this.model.animations.get(animation);
         DisplayAnimation.Frame[] frames = loop.frames;
@@ -668,11 +667,9 @@ final class PlacedDisplay {
             int start;
             if (frame >= 0) {
                 start = frames[frame].at();
-            } else if (turned) {
+            } else {
                 frame += frames.length;
                 start = frames[frame].at() - loop.duration;
-            } else {
-                break;
             }
             DisplayAnimation.Frame played = frames[frame];
             int left = start + played.over() - phase;
@@ -691,7 +688,7 @@ final class PlacedDisplay {
                     org.bukkit.util.Transformation now = target;
                     boolean growing = false;
                     if (left > 0 && played.over() > 0) {
-                        org.bukkit.util.Transformation from = poseBefore(frames, last, k, turned, part, target);
+                        org.bukkit.util.Transformation from = poseBefore(frames, last, k, part, target);
                         if (from != null) {
                             now = DisplayModel.between(from, target, 1f - left / (float) played.over());
                             // a frame that grows it out of nothing, or shrinks it away, goes on doing so
@@ -787,7 +784,6 @@ final class PlacedDisplay {
         DisplayAnimation loop = this.model.animations.get(animation);
         DisplayAnimation.Frame[] frames = loop.frames;
         int phase = tick % loop.duration;
-        boolean turned = tick >= loop.duration;
         unsure(loop.touched);
         boolean[] posed = skip == null ? new boolean[this.entityIds.length] : skip.clone();
         if (unturned && this.model.lookAt != null) {
@@ -805,11 +801,9 @@ final class PlacedDisplay {
             int start;
             if (frame >= 0) {
                 start = frames[frame].at();
-            } else if (turned) {
+            } else {
                 frame += frames.length;
                 start = frames[frame].at() - loop.duration;
-            } else {
-                break;
             }
             DisplayAnimation.Frame played = frames[frame];
             int left = start + played.over() - phase;
@@ -822,7 +816,7 @@ final class PlacedDisplay {
                 List<?> values = played.jumping()[i];
                 org.bukkit.util.Transformation target = played.targets()[i];
                 if (following != null && (left > beyond || left == played.over() && left > 0) && target != null) {
-                    org.bukkit.util.Transformation from = poseBefore(frames, last, k, turned, part, target);
+                    org.bukkit.util.Transformation from = poseBefore(frames, last, k, part, target);
                     if (from != null) {
                         // where the frame has it by then: the client glides on from there once sent the rest of it
                         org.bukkit.util.Transformation now = DisplayModel.between(from, target, 1f - left / (float) played.over());
@@ -838,18 +832,13 @@ final class PlacedDisplay {
     /**
      * Where a part went from towards the frame of a loop counted {@code k} back from the last one started (see
      * {@link #loopPoses}): the pose of the frame before that moved it, in this round or at the end of the one before; the
-     * pose it goes to when no other frame moves it in a loop that has turned before; its rest in the first round. Null for
-     * a pose the server could not split.
+     * pose it goes to when no other frame moves it. Null for a pose the server could not split.
      */
     @org.jetbrains.annotations.Nullable
-    private org.bukkit.util.Transformation poseBefore(DisplayAnimation.Frame[] frames, int last, int k, boolean turned, int part,
-                                                     org.bukkit.util.Transformation target) {
+    private org.bukkit.util.Transformation poseBefore(DisplayAnimation.Frame[] frames, int last, int k, int part, org.bukkit.util.Transformation target) {
         for (int b = k + 1; b < frames.length; b++) {
             int frame = last - b;
             if (frame < 0) {
-                if (!turned) {
-                    break;
-                }
                 frame += frames.length;
             }
             int j = java.util.Arrays.binarySearch(frames[frame].parts(), part);
@@ -857,7 +846,7 @@ final class PlacedDisplay {
                 return frames[frame].targets()[j];
             }
         }
-        return turned ? target : this.model.elements.get(part).transformation();
+        return target;
     }
 
     /**
@@ -1328,7 +1317,7 @@ final class PlacedDisplay {
 
     /**
      * The packet that sends the carrier where a frame moving the whole model aims it, over the glide of the frame (put first
-     * when the client does not have it): a small move from where the client counts them, or a teleport when it is too far.
+     * when the client does not have it): a small move from where the client counts them, or its whole place when it is too far.
      *
      * @param from where the client counts the small moves of the carrier from
      */
@@ -1348,7 +1337,7 @@ final class PlacedDisplay {
         Object move = from == null ? null : nms.stepPacket(this.carrierId, to[0] - from[0], to[1] - from[1], to[2] - from[2]);
         if (move == null) {
             double[] at = carrierAt(played.aim());
-            move = nms.teleportPacket(this.carrierId, at[0], at[1], at[2], (float) at[3], (float) at[4]);
+            move = nms.placePacket(this.carrierId, at[0], at[1], at[2], (float) at[3], (float) at[4]);
         }
         Object packet = withGlide ? nms.bundle(List.of(nms.dataPacket(this.carrierId, nms.teleportDurationValues(played.glide())), move)) : move;
         all[animation][frame] = packet;
@@ -1357,17 +1346,15 @@ final class PlacedDisplay {
     }
 
     /**
-     * Where a client counts the small moves of the carrier from once it was sent {@link #rootFramePacket}: a teleport leaves
-     * it where it was.
+     * Where a client counts the small moves of the carrier from once it was sent {@link #rootFramePacket}.
      */
-    long[] rootFrameFrom(NmsBridge nms, int animation, int frame, long[] from) {
-        long[] to = carrierUnits(this.model.animations.get(animation).frames[frame].aim());
-        return from != null && nms.steps(to[0] - from[0], to[1] - from[1], to[2] - from[2]) ? to : from;
+    long[] rootFrameFrom(int animation, int frame) {
+        return carrierUnits(this.model.animations.get(animation).frames[frame].aim());
     }
 
     /**
      * The packet that takes the carrier somewhere over some ticks, for a client that has a given glide, and gives it
-     * another one after (the one the others have), when needed.
+     * another one after (the one the others have), when needed. The client counts its small moves from there.
      *
      * @param holds   the glide the client has, -1 when it is not known
      * @param restore the glide it is given after, -1 for none
@@ -1378,7 +1365,7 @@ final class PlacedDisplay {
             packets.add(nms.dataPacket(this.carrierId, nms.teleportDurationValues(ticks)));
         }
         double[] at = carrierAt(offset);
-        packets.add(nms.teleportPacket(this.carrierId, at[0], at[1], at[2], (float) at[3], (float) at[4]));
+        packets.add(nms.placePacket(this.carrierId, at[0], at[1], at[2], (float) at[3], (float) at[4]));
         if (restore >= 0 && restore != ticks) {
             packets.add(nms.dataPacket(this.carrierId, nms.teleportDurationValues(restore)));
         }
@@ -1700,7 +1687,6 @@ final class PlacedDisplay {
             // the tick of the animation, -1 for one that is not playing (its frames have arrived)
             int phase = loop ? tick % animation.duration : this.startedAt[a] >= 0 && this.startedAt[a] <= tick ? tick - this.startedAt[a] : -1;
             byte by = (byte) (loop ? 2 : phase >= 0 ? 3 : 1);
-            boolean turned = loop && tick >= animation.duration;
             int last;
             if (loop) {
                 last = -1;
@@ -1729,7 +1715,7 @@ final class PlacedDisplay {
                     int start;
                     if (frame >= 0) {
                         start = frames[frame].at();
-                    } else if (turned) {
+                    } else if (loop) {
                         frame += frames.length;
                         start = frames[frame].at() - animation.duration;
                     } else {
@@ -1750,8 +1736,8 @@ final class PlacedDisplay {
                     out.jumps()[p] = frames[frame].jumping()[j];
                     out.ticks()[p] = Math.max(minimum, left);
                     out.spans()[p] = frames[frame].over();
-                    // the only frame moving it in a loop that has turned before: it went from there; else from rest
-                    out.froms()[p] = turned ? out.targets()[p] : null;
+                    // the only frame moving it in a loop: it went from there; else from rest
+                    out.froms()[p] = loop ? out.targets()[p] : null;
                     if (left <= minimum) {
                         break;
                     }

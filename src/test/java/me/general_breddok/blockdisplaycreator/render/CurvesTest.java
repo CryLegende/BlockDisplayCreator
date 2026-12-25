@@ -194,6 +194,46 @@ class CurvesTest {
     }
 
     @Test
+    void nothingIsToldToGoFarPastItsEnd() {
+        // a leap, then a slow way down: the short fast pieces must not aim blocks away
+        for (boolean root : new boolean[]{false, true}) {
+            CurveFitter.Motion motion = motion(false, 80, root, new int[]{0, 4, 10, 40}, new int[]{4, 6, 30, 40}, up(30), up(44), up(20), up(0));
+            boolean further = false;
+            for (CurveFitter.Drawn piece : CurveFitter.draw(motion, CurveFitter.fit(motion))) {
+                double past = Math.abs(piece.aim()[0][1] - piece.end()[0][1]) / PIXEL;
+                assertTrue(past <= (root ? 1.5 : 3) + 1.0E-3, past + " pixels past the end of the piece of tick " + piece.at());
+                assertTrue(piece.glide()[0] >= piece.over());
+                further |= past > 0.1;
+            }
+            assertTrue(further, "a late packet finds the parts stopped");
+        }
+    }
+
+    @Test
+    void anAnimationCutShortPlaysAsWritten() throws Exception {
+        for (int duration : new int[]{31, 40, 59, 60, 70}) {
+            org.bukkit.configuration.file.YamlConfiguration yaml = new org.bukkit.configuration.file.YamlConfiguration();
+            yaml.loadFromString("""
+                    animations:
+                      jump:
+                        trigger: click
+                        duration: %d
+                        curves: true
+                        frames:
+                          - {at: 0, over: 30, root: [0, 1, 0]}
+                          - {at: 30, over: 30, root: [0, 0, 0]}
+                    """.formatted(duration));
+            DisplayAnimation animation = DisplayAnimation.read(yaml.getConfigurationSection("animations"), List.of(), null, new java.util.ArrayList<>()).get(0);
+            String kept = Curves.encode(Curves.fit(animation, List.of(), java.util.Set.of(), false));
+            if (duration < 60) {
+                assertEquals("-", kept);
+            } else {
+                assertTrue(animation.with(Curves.decode(kept), List.of(), java.util.Set.of(), false, null).frames.length > 2);
+            }
+        }
+    }
+
+    @Test
     void aSlowWayBackGetsThere() {
         // too little between two ticks to be seen, but it adds up
         CurveFitter.Motion motion = motion(false, 40, false, new int[]{0, 7}, new int[]{7, 33}, up(0.12), up(0));

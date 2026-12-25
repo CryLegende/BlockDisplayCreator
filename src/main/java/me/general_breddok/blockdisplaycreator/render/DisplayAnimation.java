@@ -297,8 +297,8 @@ final class DisplayAnimation {
      * Where the frames of the animation played up to a tick of it have taken the whole model, or null when none of
      * them moved it.
      *
-     * @param tick   for a loop, its tick since the server started (a round that has turned before ends where the
-     *               last one left it); for another, -1 to go by {@code lastFrame}
+     * @param tick   for a loop, its tick since the server started (before the first frame of a round, it is where the
+     *               round before left it); for another, -1 to go by {@code lastFrame}
      * @param lastFrame for another animation, the last frame played, -1 for none
      */
     Vector3f rootAfter(int tick, int lastFrame) {
@@ -308,7 +308,7 @@ final class DisplayAnimation {
         int frame;
         if (this.trigger == Trigger.LOOP && tick >= 0) {
             frame = this.rootAt[tick % this.duration];
-            if (frame < 0 && tick >= this.duration) {
+            if (frame < 0) {
                 frame = this.rootBefore[this.frames.length - 1];
             }
         } else {

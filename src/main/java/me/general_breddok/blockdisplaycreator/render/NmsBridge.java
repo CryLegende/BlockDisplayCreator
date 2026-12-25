@@ -178,7 +178,8 @@ final class NmsBridge {
             // nothing is lost to the players: a teleport does the same
             step = null;
         }
-        this.newStep = step;
+        // where every client counts them from has to be known: see placePacket
+        this.newStep = this.moves != null && this.moves.newPlace != null ? step : null;
         this.newDelta = delta;
 
         ThreadLocal<?> running;
@@ -271,9 +272,9 @@ final class NmsBridge {
     }
 
     /**
-     * The packet that moves an entity by some 4096ths of a block each way from where its last small move, or its spawn, left
-     * it (a teleport does not count): a display glides there over its teleport duration. Null when it is too far for one, 8
-     * blocks, or on a server that does not allow it.
+     * The packet that moves an entity by some 4096ths of a block each way from where its last small move, its spawn or its
+     * last {@link #placePacket} left it: a display glides there over its teleport duration. Null when it is too far for one,
+     * 8 blocks, or on a server that does not allow it.
      */
     @Nullable
     Object stepPacket(int id, long x, long y, long z) {
@@ -428,6 +429,14 @@ final class NmsBridge {
         private final MethodHandle newVec3;
         private final MethodHandle newPosition;
         private final MethodHandle newTeleport;
+        /**
+         * Builds the packet that gives an entity its whole place, and the place itself, an object since Minecraft 26.4 (null
+         * before). Null on a server that names them otherwise.
+         */
+        @Nullable
+        private final MethodHandle newPlace;
+        @Nullable
+        private final MethodHandle newPath;
         private final Object noMovement;
         private final Method createValue;
         private final Object teleportDurationAccessor;
@@ -440,6 +449,24 @@ final class NmsBridge {
             this.newTeleport = lookup.findConstructor(Class.forName(packets + "ClientboundTeleportEntityPacket", true, server),
                     MethodType.methodType(void.class, int.class, position, java.util.Set.class, boolean.class));
             this.noMovement = noMovement;
+            MethodHandle place = null;
+            MethodHandle path = null;
+            try {
+                Class<?> sync = Class.forName(packets + "ClientboundEntityPositionSyncPacket", true, server);
+                try {
+                    path = lookup.findConstructor(Class.forName("net.minecraft.world.entity.PositionPath$Linear", true, server), MethodType.methodType(void.class, vec3));
+                    place = lookup.findConstructor(sync, MethodType.methodType(void.class, int.class,
+                            Class.forName("net.minecraft.world.entity.PositionPath", true, server), float.class, float.class, float.class, boolean.class));
+                } catch (ReflectiveOperationException e) {
+                    path = null;
+                    place = lookup.findConstructor(sync, MethodType.methodType(void.class, int.class, position, boolean.class));
+                }
+            } catch (ReflectiveOperationException e) {
+                // whole models are then teleported at each of their frames
+                place = null;
+            }
+            this.newPlace = place;
+            this.newPath = path;
 
             Class<?> accessor = Class.forName("net.minecraft.network.syncher.EntityDataAccessor", true, server);
             Class<?> value = Class.forName("net.minecraft.network.syncher.SynchedEntityData$DataValue", true, server);
@@ -476,6 +503,12 @@ final class NmsBridge {
             return this.newTeleport.invoke(id, change, java.util.Set.of(), false);
         }
 
+        Object place(int id, double x, double y, double z, float yaw, float pitch) throws Throwable {
+            Object where = this.newVec3.invoke(x, y, z);
+            return this.newPath != null ? this.newPlace.invoke(id, this.newPath.invoke(where), yaw, pitch, yaw, false)
+                    : this.newPlace.invoke(id, this.newPosition.invoke(where, this.noMovement, yaw, pitch), false);
+        }
+
         Object teleportDuration(int ticks) throws ReflectiveOperationException {
             return this.createValue.invoke(null, this.teleportDurationAccessor, ticks);
         }
@@ -505,6 +538,18 @@ final class NmsBridge {
     Object teleportPacket(int id, double x, double y, double z, float yaw, float pitch) {
         try {
             return this.moves.teleport(id, x, y, z, yaw, pitch);
+        } catch (Throwable e) {
+            throw failure(e);
+        }
+    }
+
+    /**
+     * The same, but every client counts the small moves of the entity from there (see {@link #stepPacket}). After a teleport,
+     * those of before 1.21.2 and Geyser would, the others would go on from the place before it.
+     */
+    Object placePacket(int id, double x, double y, double z, float yaw, float pitch) {
+        try {
+            return this.moves.newPlace == null ? this.moves.teleport(id, x, y, z, yaw, pitch) : this.moves.place(id, x, y, z, yaw, pitch);
         } catch (Throwable e) {
             throw failure(e);
         }

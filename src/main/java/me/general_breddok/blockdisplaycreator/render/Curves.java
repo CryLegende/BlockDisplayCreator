@@ -27,7 +27,7 @@ final class Curves {
     /**
      * Changes whenever the result of the same input may change: cached results of another version are worked out again.
      */
-    static final int VERSION = 4;
+    static final int VERSION = 5;
 
     private Curves() {
     }
@@ -138,6 +138,12 @@ final class Curves {
      * it is.
      */
     static List<Fit> fit(DisplayAnimation animation, List<DisplayModel.Element> elements, Set<Integer> mixed, boolean rootMixed) {
+        for (DisplayAnimation.Frame frame : animation.frames) {
+            if (animation.trigger != DisplayAnimation.Trigger.LOOP && frame.at() + Math.max(1, frame.over()) > animation.duration) {
+                // over before its last frames are: the clients end them by themselves, no piece could be sent then
+                return null;
+            }
+        }
         List<Channel> channels = channels(animation, elements, mixed, rootMixed);
         return channels == null ? null : CurveFitter.fit(channels, animation.trigger == DisplayAnimation.Trigger.LOOP, animation.duration, animation.curved);
     }

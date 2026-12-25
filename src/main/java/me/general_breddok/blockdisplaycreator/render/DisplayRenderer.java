@@ -278,6 +278,19 @@ public final class DisplayRenderer implements Listener {
          * frame everyone gets takes him back with them.
          */
         final Map<PlacedDisplay, long[]> strays = new HashMap<>(2);
+
+        /**
+         * This client was sent the carrier of a block where the whole model stands moved by an offset: it counts its small
+         * moves from there.
+         */
+        void carrierAt(PlacedDisplay placed, @Nullable org.joml.Vector3f offset) {
+            long[] from = placed.carrierUnits(offset);
+            if (java.util.Arrays.equals(from, placed.carrierFrom)) {
+                this.strays.remove(placed);
+            } else {
+                this.strays.put(placed, from);
+            }
+        }
         UUID world;
         int chunkX;
         int chunkZ;
@@ -894,7 +907,7 @@ public final class DisplayRenderer implements Listener {
                             }
                             continue;
                         }
-                        Object packet = placed.rejoinPacket(this.nms, i, this.tick % loop.duration, this.tick >= loop.duration, 0, unturned, fromLoops, held);
+                        Object packet = placed.rejoinPacket(this.nms, i, this.tick % loop.duration, 0, unturned, fromLoops, held);
                         if (packet != null) {
                             this.nms.send(viewer.player, packet);
                         }
@@ -1061,12 +1074,14 @@ public final class DisplayRenderer implements Listener {
                 continue;
             }
             long skip = restLoops(viewer, placed) & (placed.model.rootedLoops | DisplayModel.AT_REST);
+            org.joml.Vector3f target = placed.rootTarget(this.tick, skip);
             Object packet = skip == 0 && shared != null ? shared
-                    : placed.carrierMove(this.nms, placed.rootTarget(this.tick, skip), ticks, heldGlide(viewer, placed), placed.carrierGlide);
+                    : placed.carrierMove(this.nms, target, ticks, heldGlide(viewer, placed), placed.carrierGlide);
             if (skip == 0) {
                 shared = packet;
             }
             this.nms.send(viewer.player, packet);
+            viewer.carrierAt(placed, target);
         }
     }
 
@@ -1079,6 +1094,7 @@ public final class DisplayRenderer implements Listener {
         boolean there = java.util.Objects.equals(target, play.rootTarget) || target == null && play.rootTarget != null && play.rootTarget.lengthSquared() < 1.0E-12f;
         if (!there) {
             this.nms.send(viewer.player, placed.carrierMove(this.nms, target, REJOIN_TICKS, play.carrierGlide, placed.carrierGlide));
+            viewer.carrierAt(placed, target);
         } else if (placed.carrierGlide >= 0 && play.carrierGlide != placed.carrierGlide) {
             this.nms.send(viewer.player, this.nms.dataPacket(placed.carrierId, this.nms.teleportDurationValues(placed.carrierGlide)));
         }
@@ -1864,9 +1880,14 @@ public final class DisplayRenderer implements Listener {
         boolean ownCarrier = placed.carrierId >= 0 && placed.model.distanceRooted != 0;
         if (placed.carrierId >= 0) {
             // the parts riding it follow; they are still teleported for the way they are turned
-            carrier = placed.carrierAt(placed.rootTarget(this.tick));
+            org.joml.Vector3f root = placed.rootTarget(this.tick);
+            carrier = placed.carrierAt(root);
             if (!ownCarrier) {
-                packets.add(this.nms.teleportPacket(placed.carrierId, carrier[0], carrier[1], carrier[2], (float) carrier[3], (float) carrier[4]));
+                packets.add(this.nms.placePacket(placed.carrierId, carrier[0], carrier[1], carrier[2], (float) carrier[3], (float) carrier[4]));
+                placed.carrierFrom = placed.carrierUnits(root);
+                for (Viewer viewer : placed.viewers) {
+                    viewer.strays.remove(placed);
+                }
             }
         }
         for (int i = 0; i < elements.size(); i++) {
@@ -1900,8 +1921,10 @@ public final class DisplayRenderer implements Listener {
             }
             if (ownCarrier || hasOwnGlide(viewer, placed)) {
                 // a loop with a distance moving the whole model: where his loops have it
-                double[] at = placed.carrierAt(placed.rootTarget(this.tick, restLoops(viewer, placed)));
-                this.nms.send(viewer.player, this.nms.teleportPacket(placed.carrierId, at[0], at[1], at[2], (float) at[3], (float) at[4]));
+                org.joml.Vector3f root = placed.rootTarget(this.tick, restLoops(viewer, placed));
+                double[] at = placed.carrierAt(root);
+                this.nms.send(viewer.player, this.nms.placePacket(placed.carrierId, at[0], at[1], at[2], (float) at[3], (float) at[4]));
+                viewer.carrierAt(placed, root);
             }
             long far = stills && !isCalmed(viewer, placed) && !placed.privateFor.contains(viewer.player.getUniqueId()) ? skipLoops(viewer, placed) : 0L;
             if (far != 0) {
@@ -3219,8 +3242,13 @@ public final class DisplayRenderer implements Listener {
             }
             List<CurveFitter.Fit> pieces = Curves.decode(cached.substring(print.length() + 1));
             if (pieces != null) {
-                animations.set(i, animation.with(pieces, model.elements, mixed, rootMixed, this.nms));
-                changed = true;
+                try {
+                    animations.set(i, animation.with(pieces, model.elements, mixed, rootMixed, this.nms));
+                    changed = true;
+                } catch (RuntimeException e) {
+                    this.plugin.getLogger().log(Level.WARNING, "Could not draw the curves of the animation " + animation.name + " of the custom block " + name
+                            + ": it plays as written", e);
+                }
             }
         }
         if (!missing.isEmpty() && this.optimising.add(name)) {
@@ -3694,15 +3722,10 @@ public final class DisplayRenderer implements Listener {
             this.nms.send(viewer.player, placed.spawnPacket(this.nms, root, glide, spins ? placed.model.spin.angle(this.tick) : Float.NaN));
             if (placed.carrierId >= 0) {
                 // his client counts the small moves of the carrier from where it got it
-                long[] from = placed.carrierUnits(root);
                 if (placed.viewers.size() == 1) {
-                    placed.carrierFrom = from;
+                    placed.carrierFrom = placed.carrierUnits(root);
                 }
-                if (java.util.Arrays.equals(from, placed.carrierFrom)) {
-                    viewer.strays.remove(placed);
-                } else {
-                    viewer.strays.put(placed, from);
-                }
+                viewer.carrierAt(placed, root);
             }
             if (spins) {
                 this.spinning.add(placed);
@@ -3813,26 +3836,17 @@ public final class DisplayRenderer implements Listener {
                 // he came within it while his client held it still: put back at once, see comeBack
                 continue;
             }
-            if (animation.trigger == DisplayAnimation.Trigger.LOOP && rejoin) {
-                Object packet = placed.rejoinPacket(this.nms, i, this.tick % animation.duration, this.tick >= animation.duration, REJOIN_TICKS, unturned, busy, held);
+            if (animation.trigger == DisplayAnimation.Trigger.LOOP) {
+                // each part where the last frame that moved it has it, in this round or at the end of the one before: a frame that
+                // changes nothing from one round to the next is not sent, so a part none has moved yet is not at rest for all that
+                Object packet = rejoin ? placed.rejoinPacket(this.nms, i, this.tick % animation.duration, REJOIN_TICKS, unturned, busy, held)
+                        : placed.loopPosePacket(this.nms, 1L << i, this.tick, unturned, busy);
                 if (packet != null) {
                     this.nms.send(viewer.player, packet);
                 }
                 continue;
             }
-            if (animation.trigger == DisplayAnimation.Trigger.LOOP) {
-                // the frames already started in this turn of the loop, or all of them when it has turned before
-                int phase = this.tick % animation.duration;
-                last = -1;
-                while (last + 1 < animation.frames.length && animation.frames[last + 1].at() <= phase) {
-                    last++;
-                }
-                if (last < 0 && this.tick >= animation.duration) {
-                    last = animation.frames.length - 1;
-                }
-            }
-            boolean[] skip = animation.trigger == DisplayAnimation.Trigger.LOOP ? busy
-                    : placed.startedAt[i] >= 0 && placed.startedAt[i] <= this.tick ? null : looped;
+            boolean[] skip = placed.startedAt[i] >= 0 && placed.startedAt[i] <= this.tick ? null : looped;
             Object packet = last < 0 ? null : placed.catchUpPacket(this.nms, i, last, unturned, skip);
             if (packet != null) {
                 this.nms.send(viewer.player, packet);
@@ -4197,7 +4211,7 @@ public final class DisplayRenderer implements Listener {
         if (in) {
             // the parts an animation everyone sees plays stay with it; the others come from rest, where one the loop shows
             // now may be hidden, or the other way round: those change at once
-            packet = placed.rejoinPacket(this.nms, index, this.tick % animation.duration, this.tick >= animation.duration, REJOIN_TICKS, unturned,
+            packet = placed.rejoinPacket(this.nms, index, this.tick % animation.duration, REJOIN_TICKS, unturned,
                     this.playing.contains(placed) ? placed.busyParts(this.tick) : null, placed.restPoses(animation.touched));
         } else {
             int[] parts = animation.touched;
@@ -4210,8 +4224,9 @@ public final class DisplayRenderer implements Listener {
             this.nms.send(viewer.player, packet);
         }
         if (animation.rooted && placed.carrierId >= 0) {
-            this.nms.send(viewer.player, placed.carrierMove(this.nms, placed.rootTarget(this.tick, skipLoops(viewer, placed)), REJOIN_TICKS,
-                    placed.carrierGlide, placed.carrierGlide));
+            org.joml.Vector3f target = placed.rootTarget(this.tick, skipLoops(viewer, placed));
+            this.nms.send(viewer.player, placed.carrierMove(this.nms, target, REJOIN_TICKS, placed.carrierGlide, placed.carrierGlide));
+            viewer.carrierAt(placed, target);
         }
         if (unturned && placed.model.composesLook[index]) {
             // turned to him again from where this loop now has them
@@ -4318,8 +4333,9 @@ public final class DisplayRenderer implements Listener {
             }
             if ((back.loops & placed.model.rootedLoops) != 0 && placed.carrierId >= 0 && !placed.rootBusy(this.tick)) {
                 // the whole model at once where the loops have it at the end of the hold
-                this.nms.send(viewer.player, placed.carrierMove(this.nms, placed.rootTarget(this.tick + HOLD_TICKS, restLoops(viewer, placed)), 0,
-                        placed.carrierGlide, placed.carrierGlide));
+                org.joml.Vector3f target = placed.rootTarget(this.tick + HOLD_TICKS, restLoops(viewer, placed));
+                this.nms.send(viewer.player, placed.carrierMove(this.nms, target, 0, placed.carrierGlide, placed.carrierGlide));
+                viewer.carrierAt(placed, target);
             }
             if (playing == 0) {
                 iterator.remove();
@@ -4365,7 +4381,7 @@ public final class DisplayRenderer implements Listener {
                         skip[part] = true;
                     }
                 }
-                Object packet = placed.rejoinPacket(this.nms, i, phase, this.tick >= loop.duration, 0, unturned, skip);
+                Object packet = placed.rejoinPacket(this.nms, i, phase, 0, unturned, skip);
                 if (packet != null) {
                     this.nms.send(viewer.player, packet);
                 }
@@ -4709,7 +4725,7 @@ public final class DisplayRenderer implements Listener {
                     }
                     continue;
                 }
-                Object packet = placed.rejoinPacket(this.nms, i, this.tick % loop.duration, this.tick >= loop.duration, REJOIN_TICKS, unturned, skip, held);
+                Object packet = placed.rejoinPacket(this.nms, i, this.tick % loop.duration, REJOIN_TICKS, unturned, skip, held);
                 if (packet != null) {
                     this.nms.send(viewer.player, packet);
                 }
@@ -4763,7 +4779,7 @@ public final class DisplayRenderer implements Listener {
                                     boolean withGlide = play.carrierGlide != played.glide();
                                     long[] from = viewer.strays.getOrDefault(play.placed, play.placed.carrierFrom);
                                     this.nms.send(viewer.player, play.placed.rootFramePacket(this.nms, play.animation, frame, withGlide, from));
-                                    viewer.strays.put(play.placed, play.placed.rootFrameFrom(this.nms, play.animation, frame, from));
+                                    viewer.strays.put(play.placed, play.placed.rootFrameFrom(play.animation, frame));
                                     play.carrierGlide = played.glide();
                                 }
                                 play.rootMoved = true;
@@ -4941,19 +4957,12 @@ public final class DisplayRenderer implements Listener {
                 viewer.strays.putIfAbsent(placed, from);
                 continue;
             }
+            // from where his client has it: he is with the others again after that
             long[] own = viewer.strays.isEmpty() ? null : viewer.strays.remove(placed);
-            if (own == null || java.util.Arrays.equals(own, from)) {
-                this.nms.send(viewer.player, packet);
-                continue;
-            }
-            // from where his client has it: he is with the others again, unless it took a teleport
-            this.nms.send(viewer.player, placed.rootFramePacket(this.nms, index, frame, withGlide, own));
-            long[] now = placed.rootFrameFrom(this.nms, index, frame, own);
-            if (now == own) {
-                viewer.strays.put(placed, own);
-            }
+            this.nms.send(viewer.player, own == null || java.util.Arrays.equals(own, from) ? packet
+                    : placed.rootFramePacket(this.nms, index, frame, withGlide, own));
         }
-        placed.carrierFrom = placed.rootFrameFrom(this.nms, index, frame, from);
+        placed.carrierFrom = placed.rootFrameFrom(index, frame);
         if (withGlide) {
             // those left out keep the glide they had
             placed.carrierGlide = skipped ? -1 : played.glide();
@@ -5408,6 +5417,7 @@ public final class DisplayRenderer implements Listener {
             if (hasOwnGlide(viewer, placed) && !rootTaken) {
                 org.joml.Vector3f target = placed.rootTarget(this.tick, idle);
                 this.nms.send(viewer.player, placed.carrierMove(this.nms, target, 0, -1, -1));
+                viewer.carrierAt(placed, target);
                 if (own != null) {
                     own.rootTarget = target;
                 }

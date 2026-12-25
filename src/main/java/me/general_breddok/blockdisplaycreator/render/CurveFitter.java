@@ -1967,6 +1967,12 @@ final class CurveFitter {
      */
     private static final int LATE = 2;
     /**
+     * The furthest past its end that takes a part, in pixels: a packet that comes much later must not find it blocks away. Less
+     * for the whole model, which the clients of before 1.20.2 take there at once.
+     */
+    private static final double PAST_ITS_END = 3;
+    private static final double PAST_ITS_END_ROOT = 1.5;
+    /**
      * The most ticks a client takes to glide to a teleport.
      */
     private static final int MAX_GLIDE = 59;
@@ -2005,8 +2011,9 @@ final class CurveFitter {
                 double[][] aim = new double[parts][];
                 int[] glide = new int[parts];
                 for (int p = 0; p < parts; p++) {
-                    aim[p] = shared > piece.over() ? further(piece.start()[p], piece.end()[p], shared / (double) piece.over()) : null;
-                    glide[p] = aim[p] == null ? piece.over() : shared;
+                    int ticks = glide(motion.channel.points[p], piece.start()[p], piece.end()[p], piece.over(), shared, PAST_ITS_END);
+                    aim[p] = ticks > piece.over() ? further(piece.start()[p], piece.end()[p], ticks / (double) piece.over()) : null;
+                    glide[p] = aim[p] == null ? piece.over() : ticks;
                     aim[p] = aim[p] == null ? piece.end()[p] : aim[p];
                 }
                 out.add(new Drawn(piece.at(), piece.over(), piece.end(), aim, glide));
@@ -2035,18 +2042,31 @@ final class CurveFitter {
             double[] aim = end;
             int glide = piece.over();
             if (fit.at() != null && piece.goesOn() && piece.over() > 0) {
+                int ticks = glide(motion.channel.points[0], start, end, piece.over(), shared, PAST_ITS_END_ROOT);
                 double[] further = end.clone();
                 for (int c = 0; c < 3; c++) {
-                    further[c] = start[c] + (end[c] - start[c]) * shared / piece.over();
+                    further[c] = start[c] + (end[c] - start[c]) * ticks / piece.over();
                 }
                 if (further[1] >= lowest - UNDER_FLOOR) {
                     aim = further;
-                    glide = shared;
+                    glide = ticks;
                 }
             }
             out.add(new Drawn(piece.at(), piece.over(), piece.end(), new double[][]{aim}, new int[]{glide}));
         }
         return out;
+    }
+
+    /**
+     * The ticks a part is told to go on for along the way of a piece: those shared with others, or fewer when that takes it
+     * further past its end than it may go.
+     */
+    private static int glide(double[][] points, double[] start, double[] end, int over, int shared, double past) {
+        double way = 0;
+        for (double[] point : points) {
+            way = Math.max(way, 16 * length(minus(place(end, point), place(start, point))));
+        }
+        return shared <= over || way * (shared - over) <= past * over ? shared : over + (int) (past * over / way);
     }
 
     /**
