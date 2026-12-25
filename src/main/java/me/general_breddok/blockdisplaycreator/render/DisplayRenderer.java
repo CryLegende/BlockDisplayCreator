@@ -2353,14 +2353,62 @@ public final class DisplayRenderer implements Listener {
         if (this.toRead.isEmpty() || this.tick % READ_AHEAD_PERIOD != 0 || !isActive()) {
             return;
         }
-        Chunk chunk = someLoadedChunk();
-        while (chunk != null && !this.toRead.isEmpty()) {
-            String name = this.toRead.poll();
-            if (!this.models.containsKey(name) && !this.unavailableModels.containsKey(name) && definition(name) != null) {
-                model(name, chunk.getWorld(), chunk.getX(), chunk.getZ());
-                return;
+        this.toRead.removeIf(name -> this.models.containsKey(name) || this.unavailableModels.containsKey(name) || definition(name) == null);
+        Chunk chunk = this.toRead.isEmpty() ? null : chunkOutOfSight();
+        if (chunk != null) {
+            model(this.toRead.poll(), chunk.getWorld(), chunk.getX(), chunk.getZ());
+        }
+    }
+
+    private static final int[][] SIDES = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+
+    /**
+     * A loaded chunk to read a model ahead in, too far from every player for the server to send him what stands above it;
+     * null when there is none at the moment. A model is read from entities that stand there for an instant, and the server
+     * sends an entity to the players around it however high it stands: whoever the models were read next to would be sent
+     * the parts of hundreds of them.
+     */
+    @Nullable
+    private Chunk chunkOutOfSight() {
+        for (World world : Bukkit.getWorlds()) {
+            List<Player> players = world.getPlayers();
+            if (players.isEmpty()) {
+                for (Chunk chunk : world.getLoadedChunks()) {
+                    if (chunk.isEntitiesLoaded()) {
+                        return chunk;
+                    }
+                }
+                continue;
+            }
+            int reach = displayTrackingRange(world);
+            // the first chunks whose middle is out of reach from anywhere in the chunk of a player
+            int away = (reach + 8) / 16 + 1;
+            for (Player player : players) {
+                Location at = player.getLocation(this.here);
+                int chunkX = at.getBlockX() >> 4;
+                int chunkZ = at.getBlockZ() >> 4;
+                for (int[] side : SIDES) {
+                    int x = chunkX + side[0] * away;
+                    int z = chunkZ + side[1] * away;
+                    if (world.isChunkLoaded(x, z) && world.getChunkAt(x, z).isEntitiesLoaded() && isOutOfSight(players, (x << 4) + 8.5, (z << 4) + 8.5, reach)) {
+                        return world.getChunkAt(x, z);
+                    }
+                }
             }
         }
+        return null;
+    }
+
+    private boolean isOutOfSight(List<Player> players, double x, double z, int reach) {
+        for (Player player : players) {
+            Location at = player.getLocation(this.here);
+            double dx = at.getX() - x;
+            double dz = at.getZ() - z;
+            if (dx * dx + dz * dz <= (double) reach * reach) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
