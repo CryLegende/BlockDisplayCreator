@@ -157,6 +157,43 @@ class CurvesTest {
     }
 
     @Test
+    void aWheelThatStartsItsTurnOverNeverStops() {
+        // back at once to where its turn starts, and on from there at the same tick: a client would only read the last of the two
+        for (boolean curved : new boolean[]{true, false}) {
+            CurveFitter.Motion turns = motion(true, 100, false, new int[]{0, 0}, new int[]{0, 99}, up(0), up(9.9));
+            CurveFitter.Motion motion = new CurveFitter.Motion(turns.channel, true, 100, curved);
+            List<CurveFitter.Drawn> drawn = CurveFitter.draw(motion, CurveFitter.fit(motion));
+            assertEquals(drawn.size(), drawn.stream().map(CurveFitter.Drawn::at).distinct().count(), "two poses at the same tick");
+            double[][] poses = client(motion, drawn, 0, k -> 0);
+            assertEquals(0, poses[0][1] / PIXEL, 1.0E-6);
+            for (int t = 1; t < 99; t++) {
+                assertEquals(0.1, (poses[4 * t + 4][1] - poses[4 * t][1]) / PIXEL, 0.004, "speed at " + t);
+            }
+            // on until the very end of the turn, where the next one takes it back
+            assertTrue((poses[4 * 99 + 3][1] - poses[4 * 99][1]) / PIXEL > 0.06, "stops before the end");
+        }
+    }
+
+    @Test
+    void whatALoopHoldsStillDoesNotStirWithItsNeighbour() {
+        // a stand the loop only keeps two pixels higher than at rest, a cup on it that goes up and down
+        double[] way = new double[61];
+        for (int t = 0; t <= 60; t++) {
+            way[t] = 2 + Math.sin(2 * Math.PI * t / 60);
+        }
+        CurveFitter.Channel stand = new CurveFitter.Channel(new int[]{0}, new int[]{0}, new int[]{60}, new double[][][]{{up(2)}}, new double[][]{REST}, new double[][][]{CUBE}, false);
+        CurveFitter.Channel cup = channel(1, way, 0.1);
+        for (List<CurveFitter.Channel> channels : List.of(List.of(stand, cup), List.of(cup, stand))) {
+            List<CurveFitter.Fit> fits = CurveFitter.fit(channels, true, 60, true);
+            List<CurveFitter.Motion> motions = CurveFitter.motions(channels, fits, true, 60, true);
+            int at = channels.indexOf(stand);
+            for (double[] pose : client(motions.get(at), CurveFitter.draw(motions.get(at), fits.get(at)), 0, k -> 0)) {
+                assertEquals(2, pose[1] / PIXEL, 0.02);
+            }
+        }
+    }
+
+    @Test
     void aSlowWayBackGetsThere() {
         // too little between two ticks to be seen, but it adds up
         CurveFitter.Motion motion = motion(false, 40, false, new int[]{0, 7}, new int[]{7, 33}, up(0.12), up(0));

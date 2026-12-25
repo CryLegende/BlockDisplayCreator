@@ -420,7 +420,8 @@ final class CurveFitter {
                 to = channel.targets[k % frames];
                 from = over == 0 ? to : here;
                 since = at;
-                this.jumping = over == 0 && gap(channel, here, to) > STILL;
+                // a motion may leave at the same tick from where a jump has just put the part
+                this.jumping |= over == 0 && gap(channel, here, to) > STILL;
             }
             join();
             if (curved) {
@@ -532,7 +533,8 @@ final class CurveFitter {
                     continue;
                 }
                 Stretch before = this.stretches.get(Math.floorMod(i - 1, n));
-                if (next.jump) {
+                if (next.jump || next.still && next.ticks() == 1 && jumpsAfter(i)) {
+                    // nothing to slow down for: it is about to be somewhere else at once (a wheel that starts its turn over)
                     continue;
                 }
                 double through = n == 1 ? 1 : through(before, next);
@@ -562,6 +564,14 @@ final class CurveFitter {
             if (!this.loop && n > 0) {
                 this.stretches.get(n - 1).last = zero;
             }
+        }
+
+        /**
+         * Whether the parts jump at the end of a stretch.
+         */
+        private boolean jumpsAfter(int stretch) {
+            int n = this.stretches.size();
+            return (stretch + 1 < n || this.loop) && this.stretches.get((stretch + 1) % n).jump;
         }
 
         /**
@@ -1626,8 +1636,9 @@ final class CurveFitter {
          */
         private boolean follows(Touch touch) {
             double[] rest = this.channels.get(touch.a()).rest[touch.slotA()];
-            double[] at = spot(touch);
-            double[] on = on(rest, at);
+            double[] on = on(rest, spot(touch));
+            // from where the animation has it first: a loop may hold a part still somewhere else than at rest
+            double[] at = CurveFitter.place(this.motions[touch.a()].writtenPose(touch.slotA(), 0), on);
             double[] last = at;
             double way = 0;
             double reach = 0;
@@ -1918,13 +1929,16 @@ final class CurveFitter {
             int n = motion.stretches.size();
             for (int i = 0; i < n; i++) {
                 Stretch stretch = motion.stretches.get(i);
-                int at = motion.loop ? (stretch.from + motion.origin) % length : stretch.from;
-                if (stretch.jump) {
-                    out.add(new Piece(at, 0, stretch.start, stretch.start, false));
+                // a client reads the last pose of a tick only: what leaves from a jump leaves a tick after it, and arrives on time
+                int late = stretch.jump && !stretch.still && stretch.ticks() > 1 ? 1 : 0;
+                if (stretch.jump && (stretch.still || late > 0)) {
+                    out.add(new Piece(motion.loop ? (stretch.from + motion.origin) % length : stretch.from, 0, stretch.start, stretch.start, false));
                 }
                 if (!stretch.still) {
                     Stretch next = i + 1 < n || motion.loop ? motion.stretches.get((i + 1) % n) : null;
-                    out.add(new Piece(at, stretch.ticks(), stretch.start, stretch.end, next != null && !next.still && !next.jump));
+                    int at = stretch.from + late;
+                    out.add(new Piece(motion.loop ? (at + motion.origin) % length : at, stretch.ticks() - late, stretch.start, stretch.end,
+                            next != null && (!next.still || next.jump || next.ticks() == 1 && motion.jumpsAfter((i + 1) % n))));
                 }
             }
             if (out.isEmpty() && n > 0) {
@@ -1939,7 +1953,8 @@ final class CurveFitter {
             int over = fit.over()[i];
             int from = motion.loop ? Math.floorMod(at - motion.origin, length) : at;
             int next = i + 1 < n ? fit.at()[i + 1] : motion.loop ? fit.at()[0] + length : -1;
-            boolean goesOn = over > 0 && next == at + over && fit.over()[(i + 1) % n] > 0;
+            // on past its end for the next one, or for a jump right after it
+            boolean goesOn = over > 0 && next >= 0 && (fit.over()[(i + 1) % n] > 0 ? next == at + over : next <= at + over + 1);
             double[][] start = motion.at(from, false);
             out.add(new Piece(at, over, start, over == 0 ? start : motion.at(from + over, true), goesOn));
         }

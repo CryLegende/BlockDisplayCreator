@@ -27,7 +27,7 @@ final class Curves {
     /**
      * Changes whenever the result of the same input may change: cached results of another version are worked out again.
      */
-    static final int VERSION = 3;
+    static final int VERSION = 4;
 
     private Curves() {
     }
@@ -38,18 +38,25 @@ final class Curves {
     static List<Channel> channels(DisplayAnimation animation, List<DisplayModel.Element> elements, Set<Integer> mixed, boolean rootMixed) {
         boolean loop = animation.trigger == DisplayAnimation.Trigger.LOOP;
         DisplayAnimation.Frame[] frames = animation.frames;
-        // for each part its frames, the last one of a tick only: a client reads the synced data of an entity once a tick
+        // for each part its frames, the last one of a tick only: a client reads the synced data of an entity once a tick. A jump
+        // stays with the motion that leaves from it at the same tick, drawn a tick after it
         Map<Integer, List<int[]>> moves = new java.util.TreeMap<>();
         List<int[]> roots = new ArrayList<>();
         for (int f = 0; f < frames.length; f++) {
             if (frames[f].root() != null) {
-                put(roots, frames, f, 0);
+                put(roots, frames, f, 0, false);
             }
             for (int i = 0; i < frames[f].parts().length; i++) {
                 if (frames[f].targets()[i] == null) {
                     return null;
                 }
-                put(moves.computeIfAbsent(frames[f].parts()[i], k -> new ArrayList<>()), frames, f, i);
+                int part = frames[f].parts()[i];
+                List<int[]> before = moves.computeIfAbsent(part, k -> new ArrayList<>());
+                int[] last = before.isEmpty() ? null : before.get(before.size() - 1);
+                // what a loop moves too leaves from where the loop has it, not from the pose the frames put it back in first
+                boolean back = !loop && last != null && frames[f].at() == 0 && mixed.contains(part) && shows(elements.get(part).transformation())
+                        && shows(frames[last[0]].targets()[last[1]]);
+                put(before, frames, f, i, frames[f].over() > 1 && !back);
             }
         }
         Map<String, List<Integer>> together = new LinkedHashMap<>();
@@ -103,8 +110,14 @@ final class Curves {
         return out;
     }
 
-    private static void put(List<int[]> list, DisplayAnimation.Frame[] frames, int frame, int slot) {
-        if (!list.isEmpty() && frames[list.get(list.size() - 1)[0]].at() == frames[frame].at()) {
+    private static boolean shows(Transformation pose) {
+        org.joml.Vector3f scale = pose.getScale();
+        return Math.max(Math.abs(scale.x), Math.max(Math.abs(scale.y), Math.abs(scale.z))) >= DisplayModel.SHOWS_NOTHING;
+    }
+
+    private static void put(List<int[]> list, DisplayAnimation.Frame[] frames, int frame, int slot, boolean afterJump) {
+        DisplayAnimation.Frame last = list.isEmpty() ? null : frames[list.get(list.size() - 1)[0]];
+        if (last != null && last.at() == frames[frame].at() && !(afterJump && last.over() == 0)) {
             list.remove(list.size() - 1);
         }
         list.add(new int[]{frame, slot});
