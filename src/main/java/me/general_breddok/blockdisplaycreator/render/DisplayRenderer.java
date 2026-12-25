@@ -3306,12 +3306,10 @@ public final class DisplayRenderer implements Listener {
             before += Curves.updates(original.animations.get(i));
             after += Curves.updates(lighter.animations.get(i));
         }
-        if (after < before) {
-            this.lightened++;
-            this.updatesBefore += before;
-            this.updatesAfter += after;
-            scheduleSummary();
-        }
+        this.lightened++;
+        this.updatesBefore += before;
+        this.updatesAfter += after;
+        scheduleSummary();
     }
 
     private Path optimisedPath() {
@@ -3338,7 +3336,7 @@ public final class DisplayRenderer implements Listener {
     private void saveOptimised(Map<String, String> entries) {
         Path path = optimisedPath();
         List<String> lines = new ArrayList<>(entries.size() + 1);
-        lines.add("# Animations lightened by BlockDisplayCreator: block, animation, fingerprint, frames kept (frame:at:over[:parts]). Worked out again when a file changes; safe to delete.");
+        lines.add("# Animations smoothed by BlockDisplayCreator: block, animation, fingerprint, then for each set of parts the pieces of its curve (tick:ticks). Worked out again when a file changes; safe to delete.");
         entries.forEach((key, value) -> lines.add(key + '\t' + value));
         try {
             Files.createDirectories(path.getParent());
@@ -5594,8 +5592,8 @@ public final class DisplayRenderer implements Listener {
                     this.plugin.getLogger().info("Refreshed the hitbox of " + this.hitboxes + " placed custom block(s) from their files");
                 }
                 if (this.lightened > 0) {
-                    this.plugin.getLogger().info("Lightened the animations of " + this.lightened + " custom block(s): " + this.updatesBefore
-                            + " pose updates a turn down to " + this.updatesAfter + ", same motion");
+                    this.plugin.getLogger().info("Smoothed the animations of " + this.lightened + " custom block(s): " + this.updatesAfter
+                            + " pose updates a turn instead of the " + this.updatesBefore + " their files write");
                 }
                 if (this.optimisedDirty) {
                     this.optimisedDirty = false;
