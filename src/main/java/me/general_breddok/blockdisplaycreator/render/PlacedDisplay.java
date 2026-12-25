@@ -1444,10 +1444,10 @@ final class PlacedDisplay {
     Object turnPacket(NmsBridge nms, float yaw, float pitch, int ticks, @org.jetbrains.annotations.Nullable PublicPoses from, boolean quick) {
         LookAt lookAt = this.model.lookAt;
         org.joml.Quaternionf turn = lookAt.turn(yaw, pitch);
-        List<Object> parts = new ArrayList<>(lookAt.parts.length);
-        for (int p = 0; p < lookAt.parts.length; p++) {
-            int part = lookAt.parts[p];
-            org.bukkit.util.Transformation rest = this.model.elements.get(part).transformation();
+        org.bukkit.util.Transformation[] bases = new org.bukkit.util.Transformation[lookAt.parts.length];
+        int[] durations = new int[bases.length];
+        for (int p = 0; p < bases.length; p++) {
+            org.bukkit.util.Transformation rest = this.model.elements.get(lookAt.parts[p]).transformation();
             org.bukkit.util.Transformation base = from == null ? null : from.targets()[p];
             int duration = from == null ? ticks : from.ticks()[p];
             if (base == null) {
@@ -1459,8 +1459,15 @@ final class PlacedDisplay {
                 base = DisplayModel.between(from.froms()[p] == null ? rest : from.froms()[p], base, Math.max(0f, Math.min(1f, done)));
                 duration = ticks;
             }
-            org.bukkit.util.Transformation pose = lookAt.turned(base, turn);
-            parts.add(nms.dataPacket(this.entityIds[part], lookValues(nms, part, pose, duration)));
+            bases[p] = base;
+            durations[p] = duration;
+        }
+        // around the neck where the head has it, which is not where it is at rest while a frame moves the body under it
+        org.joml.Vector3f neck = lookAt.neck(bases[lookAt.head]);
+        List<Object> parts = new ArrayList<>(bases.length);
+        for (int p = 0; p < bases.length; p++) {
+            int part = lookAt.parts[p];
+            parts.add(nms.dataPacket(this.entityIds[part], lookValues(nms, part, LookAt.turned(bases[p], turn, neck), durations[p])));
         }
         return nms.bundle(parts);
     }
@@ -1572,6 +1579,7 @@ final class PlacedDisplay {
     Object followPacket(NmsBridge nms, float yaw, float pitch, PublicPoses from, int beyond) {
         LookAt lookAt = this.model.lookAt;
         org.joml.Quaternionf turn = null;
+        org.joml.Vector3f neck = lookAt.neck(from.targets()[lookAt.head]);
         List<Object> parts = null;
         for (int p = 0; p < lookAt.parts.length; p++) {
             org.bukkit.util.Transformation target = from.targets()[p];
@@ -1583,7 +1591,7 @@ final class PlacedDisplay {
                 parts = new ArrayList<>(lookAt.parts.length);
             }
             int part = lookAt.parts[p];
-            org.bukkit.util.Transformation pose = lookAt.turned(target, turn);
+            org.bukkit.util.Transformation pose = LookAt.turned(target, turn, neck);
             parts.add(nms.dataPacket(this.entityIds[part], lookValues(nms, part, pose, from.ticks()[p])));
         }
         return parts == null ? null : nms.bundle(parts);
@@ -1591,7 +1599,7 @@ final class PlacedDisplay {
 
     /**
      * The packet that sends the parts of the model's {@code look-at} a frame moves, turned by a yaw and a pitch around
-     * the pivot, over the frame's time: what a player they look at gets of a frame of an animation that keeps them
+     * the neck, over the frame's time: what a player they look at gets of a frame of an animation that keeps them
      * looking at him (a loop with {@code loop: true}, one with {@code look-at: true}). Null when the frame moves none of
      * them.
      */
@@ -1617,7 +1625,7 @@ final class PlacedDisplay {
                 turn = lookAt.turn(yaw, pitch);
                 parts = new ArrayList<>(lookAt.parts.length);
             }
-            org.bukkit.util.Transformation pose = lookAt.turned(target, turn);
+            org.bukkit.util.Transformation pose = LookAt.turned(target, turn, this.model.neck(animation, frame));
             parts.add(nms.dataPacket(this.entityIds[part], lookValues(nms, part, pose, played.over())));
         }
         return parts == null ? null : nms.bundle(parts);

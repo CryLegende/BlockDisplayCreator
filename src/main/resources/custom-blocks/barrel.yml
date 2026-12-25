@@ -214,6 +214,7 @@ sound:
 #  #Display entities that turn together, numbered as in the frames of the animations.   Required
 #  parts: "3-5"
 #  #Point they turn around (the neck), in blocks from the block base, written for the model at size 1 as the pivots of the frames.   By def the middle of the bottom of the parts
+#  #It is where the neck is at rest: it goes with the head when an animation that keeps them looking moves the body (someone who gets up, leans, jumps).
 #  pivot: [0, 1.4, 0]
 #  #Players whose eyes are closer than this to the pivot, in blocks, are looked at.   By def 6
 #  radius: 6
