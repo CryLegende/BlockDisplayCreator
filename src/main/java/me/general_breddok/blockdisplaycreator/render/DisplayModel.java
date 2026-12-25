@@ -1476,6 +1476,9 @@ final class DisplayModel {
     }
 
     private static void collect(NmsBridge nms, Display display, List<Element> elements) {
+        if (display instanceof ItemDisplay item) {
+            SharedHeads.share(item);
+        }
         Object handle = nms.handle(display);
         Location location = display.getLocation();
         byte billboard = switch (display.getBillboard()) {
