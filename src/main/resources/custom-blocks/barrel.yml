@@ -174,6 +174,13 @@ sound:
 #  #        offset: [0.3, 0.2, 0.3]
 #  #        speed: 0.05
 #  #        position: [0, 1.2, 0]
+#  #Parts that draw their item for some ticks only (for, by def 3), at once: an eyelid painted on a head. The rest of the time they draw nothing and still
+#  #move as the others do: written in every frame that moves the head and in the look-at, a lid closes exactly where the face is, even while the head turns.
+#  #hide: true for parts always drawn that are hidden for that time instead (an eye that opens). Parts that draw an item only.
+#  #    flash:
+#  #      - at: 37
+#  #        for: 3
+#  #        parts: [4]
 #  #A loop only: it plays for the players within this many blocks of the block; the others see its parts at rest and are sent none of its frames
 #  #nor sounds. Coming within it, a player sees the parts glide from rest into the loop; going further than distance + 2, glide back to rest.   By def every player who sees the block
 #  #    distance: 16

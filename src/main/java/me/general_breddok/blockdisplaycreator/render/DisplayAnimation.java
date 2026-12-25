@@ -51,6 +51,10 @@ import java.util.TreeSet;
  *         offset: [0.3, 0.2, 0.3]
  *         speed: 0.05
  *         position: [0, 1.2, 0]  # in the model's axes, as move; dust also takes color: "#RRGGBB" and size
+ *     flash:                  # parts that draw their item for some ticks only, at once: an eyelid. The rest of the time they
+ *       - at: 37              # draw nothing, and still move as the others do: a lid is in every frame moving the head and in the
+ *         for: 3              # look-at, so it closes exactly where the face is, even halfway through a turn. hide: true for parts
+ *         parts: [4]          # always drawn that are hidden for that time instead (an eye that opens). Items only (heads)
  *     distance: 16            # loop only: plays for the players within this many blocks of the block, the others
  *                             # see its parts at rest. By def for all who see the block
  *     sounds:                 # sounds of their own, for a tune: a sound of the game, its tick, its pitch and volume
@@ -113,6 +117,14 @@ final class DisplayAnimation {
      * For each tick of the animation, the indexes of the particles shown at it, or null.
      */
     final int[][] sparksAt;
+    /**
+     * Parts shown, or hidden, for some ticks along the animation ({@code flash}).
+     */
+    final Flash[] flashes;
+    /**
+     * For each tick of the animation, the indexes of the flashes that start at it, or null.
+     */
+    final int[][] flashesAt;
     /**
      * The display entities some frame of the animation moves, in increasing order.
      */
@@ -225,8 +237,22 @@ final class DisplayAnimation {
     record Spark(int at, org.bukkit.Particle particle, int count, Vector3f position, Vector3f offset, double speed, Object data) {
     }
 
+    /**
+     * Parts that draw their item for some ticks only, or do not for some ticks: an item changes at once on a client, while a
+     * scale from nothing would start the glide of the part again from another place than the head it is on. A part without an
+     * item stays an entity the client draws, so it keeps up with the glides of the others: one out of its view range does not,
+     * and comes back off its place.
+     *
+     * @param ticks how long before they are as they were
+     * @param hides whether they are drawn the rest of the time, rather than for that time
+     * @param there for each part, the synced values for that time
+     * @param back  for each part, those it has the rest of the time
+     */
+    record Flash(int at, int ticks, int[] parts, boolean hides, List<?>[] there, List<?>[] back) {
+    }
+
     private DisplayAnimation(String name, Trigger trigger, String interaction, int duration, Frame[] frames, Note[] notes, Spark[] sparks, boolean optimisable,
-                             double soundRange, double radius, long cooldown, double distance, boolean curved, Boolean lookAt) {
+                             double soundRange, double radius, long cooldown, double distance, boolean curved, Boolean lookAt, Flash[] flashes) {
         this.distance = distance;
         this.curved = curved;
         this.lookAt = lookAt;
@@ -249,6 +275,14 @@ final class DisplayAnimation {
             int[] extended = showing == null ? new int[1] : java.util.Arrays.copyOf(showing, showing.length + 1);
             extended[extended.length - 1] = i;
             this.sparksAt[sparks[i].at()] = extended;
+        }
+        this.flashes = flashes;
+        this.flashesAt = new int[duration + 1][];
+        for (int i = 0; i < flashes.length; i++) {
+            int[] starting = this.flashesAt[flashes[i].at()];
+            int[] extended = starting == null ? new int[1] : java.util.Arrays.copyOf(starting, starting.length + 1);
+            extended[extended.length - 1] = i;
+            this.flashesAt[flashes[i].at()] = extended;
         }
         for (int i = 0; i < notes.length; i++) {
             int[] playing = this.notesAt[notes[i].at()];
@@ -375,7 +409,11 @@ final class DisplayAnimation {
             cooldown = cooldown(section.get("cooldown"));
         }
         List<Map<?, ?>> entries = section.getMapList("frames");
-        if (entries.isEmpty()) {
+        List<Flash> flashes = new ArrayList<>();
+        for (Map<?, ?> entry : section.getMapList("flash")) {
+            flashes.add(flash(entry, elements, nms));
+        }
+        if (entries.isEmpty() && flashes.isEmpty()) {
             throw new IllegalArgumentException("it has no frames");
         }
         // moves, pivots and whole matrices are written for the model at size 1: they follow its scale
@@ -415,6 +453,10 @@ final class DisplayAnimation {
             }
             frames.add(new Frame(at, over, parts, moving, jumping, targets, soundName, volume, pitch));
         }
+        if (frames.isEmpty()) {
+            // a frame that moves nothing holds the place of the animation
+            frames.add(new Frame(0, 0, new int[0], new List<?>[0], new List<?>[0], new Transformation[0], null, 1f, 1f));
+        }
         frames.sort(Comparator.comparingInt(Frame::at));
         List<Note> notes = new ArrayList<>();
         for (Map<?, ?> entry : section.getMapList("sounds")) {
@@ -436,6 +478,9 @@ final class DisplayAnimation {
         for (Spark spark : sparks) {
             duration = Math.max(duration, spark.at() + 1);
         }
+        for (Flash flash : flashes) {
+            duration = Math.max(duration, flash.at() + flash.ticks());
+        }
         Object look = section.get("look-at");
         if (look != null && !(look instanceof Boolean)) {
             throw new IllegalArgumentException("look-at must be true or false, not " + look);
@@ -445,7 +490,8 @@ final class DisplayAnimation {
         return new DisplayAnimation(name, trigger, section.getString("interaction"), duration,
                 withShortRootFrames(frames, trigger == Trigger.LOOP).toArray(Frame[]::new), notes.toArray(Note[]::new), sparks.toArray(Spark[]::new),
                 flag(section, "optimise", true), soundRange(section.get("sound-range")), radius, cooldown, loopDistance(trigger, section.get("distance")),
-                flag(section, "curves", me.general_breddok.blockdisplaycreator.file.config.value.BooleanConfigValue.ANIMATION_EASING), (Boolean) look);
+                flag(section, "curves", me.general_breddok.blockdisplaycreator.file.config.value.BooleanConfigValue.ANIMATION_EASING), (Boolean) look,
+                flashes.toArray(Flash[]::new));
     }
 
     /**
@@ -569,6 +615,33 @@ final class DisplayAnimation {
         throw new IllegalArgumentException("there is no particle " + name);
     }
 
+    private static Flash flash(Map<?, ?> entry, List<DisplayModel.Element> elements, NmsBridge nms) {
+        if (!entry.containsKey("parts")) {
+            throw new IllegalArgumentException("a flash has no parts key: the numbers of the parts it shows, as in a frame");
+        }
+        int ticks = number(entry.get("for"), 3).intValue();
+        if (ticks < 1) {
+            throw new IllegalArgumentException("for must be a number of ticks, 1 at least, not " + entry.get("for"));
+        }
+        int[] parts = parts(entry.get("parts"), elements.size());
+        List<?>[] there = new List<?>[parts.length];
+        List<?>[] back = new List<?>[parts.length];
+        Object hide = entry.get("hide");
+        if (hide != null && !(hide instanceof Boolean)) {
+            throw new IllegalArgumentException("hide must be true or false, not " + hide);
+        }
+        boolean hides = Boolean.TRUE.equals(hide);
+        for (int i = 0; i < parts.length; i++) {
+            List<?> item = nms.itemValue(elements.get(parts[i]).data());
+            if (item.isEmpty()) {
+                throw new IllegalArgumentException("a flash takes parts that draw an item, part " + parts[i] + " does not");
+            }
+            there[i] = hides ? nms.noItemValue() : item;
+            back[i] = hides ? item : nms.noItemValue();
+        }
+        return new Flash(Math.max(0, number(entry.get("at"), 0).intValue()), ticks, parts, hides, there, back);
+    }
+
     /**
      * The {@code distance} of a loop, in blocks: 0 when absent, and for an animation that is no loop.
      */
@@ -618,7 +691,7 @@ final class DisplayAnimation {
             }
         }
         DisplayAnimation drawn = new DisplayAnimation(this.name, this.trigger, this.interaction, this.duration, out.toArray(Frame[]::new), notes.toArray(Note[]::new),
-                this.sparks, this.optimisable, this.soundRange, this.radius, this.cooldown, this.distance, this.curved, this.lookAt);
+                this.sparks, this.optimisable, this.soundRange, this.radius, this.cooldown, this.distance, this.curved, this.lookAt, this.flashes);
         drawn.written = this.frames.length;
         return drawn;
     }
@@ -636,7 +709,7 @@ final class DisplayAnimation {
             kept = new Frame[]{new Frame(0, 0, new int[0], new List<?>[0], new List<?>[0], new Transformation[0], null, 1f, 1f)};
         }
         return new DisplayAnimation(this.name, this.trigger, this.interaction, this.duration, kept, this.notes, this.sparks, this.optimisable, this.soundRange,
-                this.radius, this.cooldown, this.distance, this.curved, this.lookAt);
+                this.radius, this.cooldown, this.distance, this.curved, this.lookAt, this.flashes);
     }
 
     /**

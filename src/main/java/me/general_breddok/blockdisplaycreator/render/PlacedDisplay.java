@@ -1392,6 +1392,23 @@ final class PlacedDisplay {
     }
 
     /**
+     * The packet that gives the parts of a {@code flash} their item, or takes it from them, for its time or once it is over.
+     *
+     * @param moving what sends them, and all they move with, the rest of their way from this instant: null when they are still.
+     *               A client that is sent an item halfway through a glide would else carry on from further along
+     */
+    Object flashPacket(NmsBridge nms, DisplayAnimation.Flash flash, boolean back, @org.jetbrains.annotations.Nullable Object moving) {
+        List<Object> parts = new ArrayList<>(flash.parts().length + 1);
+        if (moving != null) {
+            parts.add(moving);
+        }
+        for (int i = 0; i < flash.parts().length; i++) {
+            parts.add(nms.dataPacket(this.entityIds[flash.parts()[i]], back ? flash.back()[i] : flash.there()[i]));
+        }
+        return nms.bundle(parts);
+    }
+
+    /**
      * The packet that turns the parts of the model's {@code look-at} by a yaw and a pitch from their rest, over the
      * given ticks.
      */

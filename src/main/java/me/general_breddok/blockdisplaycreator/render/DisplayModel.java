@@ -854,6 +854,18 @@ final class DisplayModel {
             problems.add("only " + drawn + " of its " + parts + " parts draw something: this version of Minecraft no longer reads its spawn-command as it is written");
         }
         List<DisplayAnimation> read = elements.isEmpty() ? List.of() : List.copyOf(DisplayAnimation.read(animations, elements, nms, problems));
+        for (DisplayAnimation animation : read) {
+            for (DisplayAnimation.Flash flash : animation.flashes) {
+                for (int i = 0; i < flash.parts().length && !flash.hides(); i++) {
+                    // drawn for the time of the flash only: a client starts seeing it without its item
+                    Element element = elements.get(flash.parts()[i]);
+                    List<Object> data = new ArrayList<>(element.data());
+                    data.removeAll(flash.there()[i]);
+                    elements.set(flash.parts()[i], new Element(element.type(), List.copyOf(data), element.yaw(), element.pitch(), element.transformation(),
+                            element.block(), element.drawn(), element.shape(), element.billboard(), element.upright(), element.sink(), element.body()));
+                }
+            }
+        }
         LookAt look = null;
         if (lookAt != null && !elements.isEmpty()) {
             try {

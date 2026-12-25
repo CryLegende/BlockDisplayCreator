@@ -191,6 +191,13 @@ public final class DisplayRenderer implements Listener {
      */
     private final Set<PlacedDisplay> looping = new HashSet<>();
     /**
+     * Parts a flash shows (or hides) until a tick, and the players who were sent it.
+     */
+    private record Flashing(PlacedDisplay placed, DisplayAnimation.Flash flash, int until, List<Viewer> viewers) {
+    }
+
+    private final List<Flashing> flashing = new ArrayList<>();
+    /**
      * The blocks someone sees whose model turns parts on and on ({@code spin}).
      */
     private final Set<PlacedDisplay> spinning = new HashSet<>();
@@ -4560,6 +4567,9 @@ public final class DisplayRenderer implements Listener {
      * animations a click, a placement or a command started for everyone, and those commands play for some players.
      */
     private void animate() {
+        if (!this.flashing.isEmpty()) {
+            endFlashes();
+        }
         if (!this.privatePlays.isEmpty()) {
             animatePrivate();
         }
@@ -4624,6 +4634,7 @@ public final class DisplayRenderer implements Listener {
                 play(placed, i, animation, animation.startingAt[this.tick % animation.duration]);
                 sound(placed, animation, this.tick % animation.duration);
                 sparks(placed, i, animation, this.tick % animation.duration, null);
+                flash(placed, i, animation, this.tick % animation.duration, null);
             }
         }
     }
@@ -4644,6 +4655,7 @@ public final class DisplayRenderer implements Listener {
                 play(placed, i, animation, animation.startingAt[elapsed]);
                 sound(placed, animation, elapsed);
                 sparks(placed, i, animation, elapsed, null);
+                flash(placed, i, animation, elapsed, null);
             }
             if (elapsed >= animation.duration) {
                 placed.startedAt[i] = -1;
@@ -4751,7 +4763,8 @@ public final class DisplayRenderer implements Listener {
                 int elapsed = this.tick - play.startedAt;
                 // most ticks of an animation start no frame and play no sound nor particle: nothing to look up then
                 if (elapsed >= 0 && elapsed < animation.duration
-                        && (animation.startingAt[elapsed] != null || animation.sparksAt[elapsed] != null || animation.notesAt[elapsed] != null)) {
+                        && (animation.startingAt[elapsed] != null || animation.sparksAt[elapsed] != null || animation.notesAt[elapsed] != null
+                        || animation.flashesAt[elapsed] != null)) {
                     boolean sees = viewer != null && viewer.shown.contains(play.placed);
                     // sounds come from the block: heard in its world only, and by those it is sent to when it has a
                     // visible-if
@@ -4793,6 +4806,9 @@ public final class DisplayRenderer implements Listener {
                     }
                     if (sees && animation.sparksAt[elapsed] != null) {
                         sparks(play.placed, play.animation, animation, elapsed, viewer);
+                    }
+                    if (sees) {
+                        flash(play.placed, play.animation, animation, elapsed, viewer);
                     }
                     int[] due = animation.notesAt[elapsed];
                     if (hears && due != null) {
@@ -4843,6 +4859,93 @@ public final class DisplayRenderer implements Listener {
                     continue;
                 }
                 spark(viewer, placed, shown, placed.model.hasCarrier() ? placed.rootTarget(this.tick, restLoops(viewer, placed)) : null, most);
+            }
+        }
+    }
+
+    /**
+     * Shows (or hides) for some ticks the parts of the flashes of an animation that start at a tick of it: to a player it is
+     * played for alone, or to those who get its frames.
+     *
+     * @param only the player it is played for alone, null for everyone
+     */
+    private void flash(PlacedDisplay placed, int index, DisplayAnimation animation, int at, @Nullable Viewer only) {
+        int[] due = animation.flashesAt[at];
+        if (due == null || placed.viewers.isEmpty()) {
+            return;
+        }
+        List<Viewer> seers = new ArrayList<>();
+        if (only != null) {
+            seers.add(only);
+        } else {
+            for (Viewer viewer : placed.viewers) {
+                if ((placed.privateFor.isEmpty() || !placed.privateFor.contains(viewer.player.getUniqueId()))
+                        && (animation.distance <= 0 && !viewer.reduced || plays(viewer, placed, index))) {
+                    seers.add(viewer);
+                }
+            }
+        }
+        if (seers.isEmpty()) {
+            return;
+        }
+        for (int flash : due) {
+            DisplayAnimation.Flash shown = animation.flashes[flash];
+            for (Viewer viewer : seers) {
+                flash(placed, viewer, shown, false);
+            }
+            this.flashing.add(new Flashing(placed, shown, this.tick + shown.ticks(), seers));
+        }
+    }
+
+    private void flash(PlacedDisplay placed, Viewer viewer, DisplayAnimation.Flash flash, boolean back) {
+        LookAt lookAt = placed.model.lookAt;
+        PrivatePlay own = placed.privateFor.isEmpty() ? null : privatePlay(viewer.player.getUniqueId(), placed);
+        Object moving = null;
+        if (lookAt != null && viewer.lookedAtBy(placed)) {
+            // the head and all it wears, turning towards him or moved by a frame: together from here on, to the same place in
+            // the time they had left
+            Nearby near = viewer.near(placed);
+            int left = Math.max(0, near.sentAt + lookAt.over - this.tick);
+            PlacedDisplay.PublicPoses from = own != null ? privateLook(own, left) : placed.lookPoses(this.tick, left, restLoops(viewer, placed));
+            if (left > 0 || onTheWay(from)) {
+                moving = placed.turnPacket(this.nms, near.yaw, near.pitch, left, from, left > 0);
+                if (left > 0 && placed.lasting(from, left)) {
+                    near.resumeAt = this.tick + left;
+                }
+            }
+        } else if (own == null) {
+            PlacedDisplay.PublicPoses from = placed.publicPoses(flash.parts(), this.tick, 0, restLoops(viewer, placed));
+            if (onTheWay(from)) {
+                moving = placed.posesPacket(this.nms, flash.parts(), from);
+            }
+        }
+        this.nms.send(viewer.player, placed.flashPacket(this.nms, flash, back, moving));
+    }
+
+    private static boolean onTheWay(PlacedDisplay.@Nullable PublicPoses poses) {
+        for (int p = 0; poses != null && p < poses.ticks().length; p++) {
+            if (poses.ticks()[p] > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Puts back the parts of the flashes whose time is over, for the players who were sent them and still see the block, whatever
+     * became of the animation: an eyelid never stays closed.
+     */
+    private void endFlashes() {
+        for (Iterator<Flashing> iterator = this.flashing.iterator(); iterator.hasNext(); ) {
+            Flashing flashing = iterator.next();
+            if (this.tick < flashing.until) {
+                continue;
+            }
+            iterator.remove();
+            for (Viewer viewer : flashing.viewers) {
+                if (viewer.shown.contains(flashing.placed) && this.viewers.get(viewer.player.getUniqueId()) == viewer) {
+                    flash(flashing.placed, viewer, flashing.flash, true);
+                }
             }
         }
     }

@@ -142,6 +142,14 @@ class CurvesTest {
     }
 
     @Test
+    void anAnimationThatMovesNothingIsLeftAsItIs() {
+        // a flash alone: an eye that opens
+        assertEquals("-", Curves.encode(List.of()));
+        assertNull(Curves.decode(Curves.encode(List.of())));
+        assertNull(Curves.decode(""));
+    }
+
+    @Test
     void aJumpThatEndsAnAnimationIsNotLost() {
         double[] hidden = REST.clone();
         hidden[7] = hidden[8] = hidden[9] = 0.001;

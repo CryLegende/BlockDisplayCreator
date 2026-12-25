@@ -609,6 +609,8 @@ final class NmsBridge {
         private final Object widthAccessor;
         private final Object heightAccessor;
         private final Object brightnessAccessor;
+        private final Object itemAccessor;
+        private final Object noItem;
         private final Method accessorId;
         private final Method valueId;
         private final Method valueOf;
@@ -650,6 +652,8 @@ final class NmsBridge {
             this.widthAccessor = accessor(display, "DATA_WIDTH_ID");
             this.heightAccessor = accessor(display, "DATA_HEIGHT_ID");
             this.brightnessAccessor = accessor(display, "DATA_BRIGHTNESS_OVERRIDE_ID");
+            this.itemAccessor = accessor(Class.forName("net.minecraft.world.entity.Display$ItemDisplay", true, server), "DATA_ITEM_STACK_ID");
+            this.noItem = Class.forName("net.minecraft.world.item.ItemStack", true, server).getField("EMPTY").get(null);
 
             Class<?> accessor = Class.forName("net.minecraft.network.syncher.EntityDataAccessor", true, server);
             Class<?> value = Class.forName("net.minecraft.network.syncher.SynchedEntityData$DataValue", true, server);
@@ -821,6 +825,24 @@ final class NmsBridge {
             List<Object> out = new java.util.ArrayList<>(values);
             out.add(this.createValue.invoke(null, this.brightnessAccessor, packed));
             return List.copyOf(out);
+        }
+
+        /**
+         * Among the synced values of a display entity, the item it draws: none for a block, a text or nothing.
+         */
+        List<?> item(List<?> values) throws ReflectiveOperationException {
+            Object itemId = this.accessorId.invoke(this.itemAccessor);
+            for (Object value : values) {
+                // a block and a text keep what they draw under the same number
+                if (this.valueId.invoke(value).equals(itemId) && this.noItem.getClass().isInstance(this.valueOf.invoke(value))) {
+                    return List.of(value);
+                }
+            }
+            return List.of();
+        }
+
+        List<?> noItem() throws ReflectiveOperationException {
+            return List.of(this.createValue.invoke(null, this.itemAccessor, this.noItem));
         }
 
         private static Method either(Class<?> type, String name, String olderName) throws NoSuchMethodException {
@@ -1039,6 +1061,28 @@ final class NmsBridge {
     }
 
     /**
+     * Among the synced values of a display entity, the item it draws: none for a block, a text or nothing.
+     */
+    List<?> itemValue(List<?> values) {
+        try {
+            return this.poses == null ? List.of() : this.poses.item(values);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * The synced values of an item display that draws nothing. A client applies them at once.
+     */
+    List<?> noItemValue() {
+        try {
+            return this.poses.noItem();
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
      * The synced values that take a display entity to a transformation given by its four parts.
      */
     List<?> poseValues(Vector3f translation, Quaternionf leftRotation, Vector3f scale, Quaternionf rightRotation, int duration) {
@@ -1153,7 +1197,19 @@ final class NmsBridge {
      * Makes one thing to send of packets a client applies in a single frame.
      */
     Object bundle(List<Object> packets) {
-        return packets.size() == 1 ? packets.get(0) : new Group(List.copyOf(packets));
+        if (packets.size() == 1) {
+            return packets.get(0);
+        }
+        // what is sent holds packets only, never another group
+        List<Object> out = new java.util.ArrayList<>(packets.size());
+        for (Object packet : packets) {
+            if (packet instanceof Group group) {
+                out.addAll(group.packets());
+            } else {
+                out.add(packet);
+            }
+        }
+        return new Group(List.copyOf(out));
     }
 
     /**

@@ -297,7 +297,8 @@ final class Curves {
      * by ";". "-" for an animation left as it is.
      */
     static String encode(List<Fit> fits) {
-        if (fits == null) {
+        if (fits == null || fits.isEmpty()) {
+            // also one whose frames move nothing: a flash alone
             return "-";
         }
         StringBuilder out = new StringBuilder();
@@ -326,7 +327,7 @@ final class Curves {
      * @return null for an animation left as it is
      */
     static List<Fit> decode(String text) {
-        if (text.equals("-")) {
+        if (text.isEmpty() || text.equals("-")) {
             return null;
         }
         List<Fit> out = new ArrayList<>();
