@@ -2,10 +2,13 @@ package me.general_breddok.blockdisplaycreator.render;
 
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.util.Transformation;
+import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -15,7 +18,7 @@ import java.util.List;
  * <pre>
  * look-at:
  *   parts: "3-5"         # display entities that turn together, as in a frame
- *   pivot: [0, 1.4, 0]   # point they turn around (the neck), in blocks from the block base, model at size 1.
+ *   pivot: [0, 1.4, 0]   # point they turn around (the neck) at rest, in blocks from the block base, model at size 1.
  *                        # By def the middle of the bottom of the parts
  *   radius: 6            # blocks: the players whose eyes are closer than this to the pivot are looked at
  *   yaw: 70              # degrees the parts turn at most to the left or to the right
@@ -37,6 +40,10 @@ import java.util.List;
  * its frames moving the parts reaches him turned towards him (a blink, a breath, a look that drifts), and the turns
  * start from where it has them. So does by default one that only shows, hides or sizes them. Any other animation
  * moving them goes first: they leave him for its time and look at him again once it ends.
+ * <p>
+ * The neck goes with the head: when such an animation moves the body under it (a character who stands up, leans, jumps),
+ * the parts turn around the neck where it is then (see {@link #neck}). Turned around the pivot of the rest pose, the head
+ * of a character who gets up would come off his shoulders for whoever stands to his side.
  */
 final class LookAt {
 
@@ -72,9 +79,26 @@ final class LookAt {
      * turned to him.
      */
     final boolean keepsLoop;
+    /**
+     * The part whose poses say where the neck is, as its place in {@link #parts}: the one that stands on the pivot at rest,
+     * a head rather than what it wears.
+     */
+    final int head;
+    /**
+     * Its rest pose, and the pivot in its own axes: null when nothing can be told of it (a head drawn flat or out of sight at
+     * rest).
+     */
+    private final Transformation headRest;
+    @Nullable
+    private final Vector3f headNeck;
 
-    private LookAt(int[] parts, Vector3f pivot, double radius, float maxYaw, float maxPitch, int over, float step, float facing, boolean keepsLoop) {
+    private LookAt(int[] parts, Vector3f pivot, double radius, float maxYaw, float maxPitch, int over, float step, float facing, boolean keepsLoop,
+                   List<DisplayModel.Element> elements) {
         this.keepsLoop = keepsLoop;
+        this.head = head(parts, pivot, elements);
+        this.headRest = elements.get(parts[this.head]).transformation();
+        Vector3f neck = matrix(this.headRest).invert().transformPosition(new Vector3f(pivot));
+        this.headNeck = shows(this.headRest) && neck.isFinite() ? neck : null;
         this.parts = parts;
         this.pivot = pivot;
         this.radius = radius;
@@ -122,7 +146,7 @@ final class LookAt {
         if (loop != null && !(loop instanceof Boolean)) {
             throw new IllegalArgumentException("loop must be true or false, not " + loop);
         }
-        return new LookAt(parts, pivot, radius, yaw, pitch, over, step, facing, Boolean.TRUE.equals(loop));
+        return new LookAt(parts, pivot, radius, yaw, pitch, over, step, facing, Boolean.TRUE.equals(loop), elements);
     }
 
     private static float angle(ConfigurationSection section, String key, float byDefault, float most) {
@@ -145,9 +169,7 @@ final class LookAt {
                 if (drawnOnly && !element.drawn()) {
                     continue;
                 }
-                Transformation rest = element.transformation();
-                Matrix4f matrix = new Matrix4f().translate(rest.getTranslation()).rotate(rest.getLeftRotation())
-                        .scale(rest.getScale()).rotate(rest.getRightRotation());
+                Matrix4f matrix = matrix(element.transformation());
                 float[] shape = element.shape() != null ? element.shape() : element.block() ? new float[]{0, 0, 0, 1, 1, 1}
                         : new float[]{-0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f};
                 for (int i = 0; i < 8; i++) {
@@ -167,11 +189,143 @@ final class LookAt {
         return new Vector3f((box[0] + box[3]) / 2, box[1], (box[2] + box[5]) / 2);
     }
 
+    private static Matrix4f matrix(Transformation pose) {
+        return new Matrix4f().translate(pose.getTranslation()).rotate(pose.getLeftRotation()).scale(pose.getScale()).rotate(pose.getRightRotation());
+    }
+
+    /**
+     * Whether a pose shows the part, rather than scale it down out of sight.
+     */
+    private static boolean shows(Transformation pose) {
+        Vector3f scale = pose.getScale();
+        return Math.max(Math.abs(scale.x), Math.max(Math.abs(scale.y), Math.abs(scale.z))) >= DisplayModel.SHOWS_NOTHING;
+    }
+
+    /**
+     * How close to the pivot, in blocks, a part stands on it.
+     */
+    private static final float ON_PIVOT = 0.1f;
+    /**
+     * Closer than this to the pivot, in blocks, the neck is taken to be there: the head only turns around it.
+     */
+    private static final float SAME_NECK = 1.0E-3f;
+
+    /**
+     * Which of the parts stands on the pivot at rest, as its place among them: the largest of those that do (a head rather
+     * than its beard), else the one closest to it.
+     */
+    static int head(int[] parts, Vector3f pivot, List<DisplayModel.Element> elements) {
+        int head = 0;
+        float closest = Float.MAX_VALUE;
+        float largest = 0;
+        for (int p = 0; p < parts.length; p++) {
+            DisplayModel.Element element = elements.get(parts[p]);
+            if (!element.drawn() || !shows(element.transformation())) {
+                continue;
+            }
+            float[] box = element.body() != null ? element.body() : element.block() ? new float[]{0, 0, 0, 1, 1, 1}
+                    : new float[]{-0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f};
+            Matrix4f matrix = matrix(element.transformation());
+            Vector3f at = matrix.invert(new Matrix4f()).transformPosition(new Vector3f(pivot));
+            if (!at.isFinite()) {
+                continue;
+            }
+            at.max(new Vector3f(box[0], box[1], box[2])).min(new Vector3f(box[3], box[4], box[5]));
+            float distance = matrix.transformPosition(at).distance(pivot);
+            float size = Math.abs(matrix.determinant3x3() * (box[3] - box[0]) * (box[4] - box[1]) * (box[5] - box[2]));
+            if (distance <= ON_PIVOT ? closest > ON_PIVOT || size > largest : distance < closest) {
+                head = p;
+                closest = distance;
+                largest = size;
+            }
+        }
+        return head;
+    }
+
+    /**
+     * Where the neck is when the {@link #head} is in a pose: the pivot, carried with it. The pivot itself at rest and while
+     * the head only turns around it.
+     *
+     * @param pose the pose of the head, null for its rest or one that is not known
+     */
+    Vector3f neck(@Nullable Transformation pose) {
+        if (pose == null || pose == this.headRest || this.headNeck == null || !shows(pose)) {
+            return this.pivot;
+        }
+        Vector3f neck = matrix(pose).transformPosition(new Vector3f(this.headNeck));
+        return neck.isFinite() && neck.distance(this.pivot) > SAME_NECK ? neck : this.pivot;
+    }
+
+    /**
+     * Where the neck is once each frame of an animation has its parts in place: what the head wears turns around the neck
+     * as the head has it by then, even when it has frames of its own.
+     *
+     * @return for each frame, the neck, null for the pivot; null when the animation leaves it there all along
+     */
+    Vector3f @Nullable [] necks(DisplayAnimation.Frame[] frames, boolean loop, int duration) {
+        int part = this.parts[this.head];
+        // the frames that move the head, and where each takes it
+        List<DisplayAnimation.Frame> moves = new ArrayList<>();
+        List<Transformation> poses = new ArrayList<>();
+        for (DisplayAnimation.Frame frame : frames) {
+            int i = Arrays.binarySearch(frame.parts(), part);
+            if (i >= 0 && frame.targets()[i] != null) {
+                moves.add(frame);
+                poses.add(frame.targets()[i]);
+            }
+        }
+        if (poses.stream().allMatch(pose -> neck(pose) == this.pivot)) {
+            return null;
+        }
+        Vector3f[] necks = new Vector3f[frames.length];
+        for (int f = 0; f < frames.length; f++) {
+            int end = frames[f].at() + frames[f].over();
+            Transformation pose = null;
+            for (int m = 0; m < moves.size() && pose == null; m++) {
+                // a frame of the head that ends with this one: they were written for the same instant
+                int apart = moves.get(m).at() + moves.get(m).over() - end;
+                pose = apart == 0 || loop && apart % duration == 0 ? poses.get(m) : null;
+            }
+            Vector3f neck = neck(pose != null ? pose : headAt(moves, poses, loop, duration, end));
+            necks[f] = neck == this.pivot ? null : neck;
+        }
+        return necks;
+    }
+
+    /**
+     * Where a client draws the head at a tick of an animation, which may be past the end of a loop: in its next round.
+     */
+    private Transformation headAt(List<DisplayAnimation.Frame> moves, List<Transformation> poses, boolean loop, int duration, int tick) {
+        Transformation from = this.headRest;
+        Transformation to = this.headRest;
+        int start = 0;
+        int over = 0;
+        // a loop: in its second round, which starts from where the first one left the head
+        int now = loop ? tick + duration : tick;
+        for (int round = 0; round <= (loop ? 2 : 0); round++) {
+            for (int m = 0; m < moves.size(); m++) {
+                int at = moves.get(m).at() + round * duration;
+                if (at > now) {
+                    return drawn(from, to, start, over, now);
+                }
+                from = drawn(from, to, start, over, at);
+                to = poses.get(m);
+                start = at;
+                over = moves.get(m).over();
+            }
+        }
+        return drawn(from, to, start, over, now);
+    }
+
+    private static Transformation drawn(Transformation from, Transformation to, int start, int over, int tick) {
+        return tick >= start + over ? to : DisplayModel.between(from, to, (tick - start) / (float) over);
+    }
+
     /**
      * Whether a part turns.
      */
     boolean turns(int part) {
-        return java.util.Arrays.binarySearch(this.parts, part) >= 0;
+        return Arrays.binarySearch(this.parts, part) >= 0;
     }
 
     /**
@@ -185,11 +339,13 @@ final class LookAt {
     }
 
     /**
-     * Where a turn puts a part: its rest pose turned around the pivot.
+     * Where a turn puts a part: its pose turned around the neck.
+     *
+     * @param neck where the neck is then (see {@link #neck}): the pivot at rest
      */
-    Transformation turned(Transformation rest, Quaternionf turn) {
-        Vector3f translation = new Vector3f(rest.getTranslation()).sub(this.pivot).rotate(turn).add(this.pivot);
-        return new Transformation(translation, new Quaternionf(turn).mul(rest.getLeftRotation()), new Vector3f(rest.getScale()),
-                new Quaternionf(rest.getRightRotation()));
+    static Transformation turned(Transformation pose, Quaternionf turn, Vector3f neck) {
+        Vector3f translation = new Vector3f(pose.getTranslation()).sub(neck).rotate(turn).add(neck);
+        return new Transformation(translation, new Quaternionf(turn).mul(pose.getLeftRotation()), new Vector3f(pose.getScale()),
+                new Quaternionf(pose.getRightRotation()));
     }
 }

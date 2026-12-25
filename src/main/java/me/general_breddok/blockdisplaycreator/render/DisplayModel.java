@@ -126,6 +126,11 @@ final class DisplayModel {
      */
     final boolean[] composesLook;
     /**
+     * For each animation that keeps them looking, where the neck of the {@code look-at} is once each of its frames has its parts
+     * in place (see {@link LookAt#necks}); null, for an animation or a frame, where it is at rest.
+     */
+    private final org.joml.Vector3f[][] necks;
+    /**
      * The loops (bit i for the animation i) that keep the parts of the {@code look-at} looking at a player, and those
      * that move them without: a player they look at gets none of the frames of the latter for them.
      */
@@ -224,6 +229,7 @@ final class DisplayModel {
         this.approaches = approaches(animations);
         this.movesLook = movesLook(animations, lookAt);
         this.composesLook = composesLook;
+        this.necks = necks(animations, lookAt, composesLook);
         this.lookingLoops = lookLoops(animations, this.movesLook, composesLook, true);
         this.unlookedLoops = lookLoops(animations, this.movesLook, composesLook, false);
         boolean composes = false;
@@ -291,6 +297,7 @@ final class DisplayModel {
         // whether an animation keeps the parts looking stays as worked out on it as written: a lighter one may have left
         // out the frames that made it otherwise
         this.composesLook = model.composesLook;
+        this.necks = necks(this.animations, this.lookAt, this.composesLook);
         this.lookingLoops = model.lookingLoops;
         this.unlookedLoops = model.unlookedLoops;
         this.turnsFromFrames = model.turnsFromFrames;
@@ -511,6 +518,26 @@ final class DisplayModel {
     private static int[] approaches(List<DisplayAnimation> animations) {
         return java.util.stream.IntStream.range(0, animations.size())
                 .filter(i -> animations.get(i).trigger == DisplayAnimation.Trigger.APPROACH).toArray();
+    }
+
+    private static org.joml.Vector3f[][] necks(List<DisplayAnimation> animations, LookAt lookAt, boolean[] composes) {
+        org.joml.Vector3f[][] necks = new org.joml.Vector3f[animations.size()][];
+        for (int a = 0; composes != null && a < necks.length; a++) {
+            DisplayAnimation animation = animations.get(a);
+            necks[a] = composes[a] ? lookAt.necks(animation.frames, animation.trigger == DisplayAnimation.Trigger.LOOP, animation.duration) : null;
+        }
+        return necks;
+    }
+
+    /**
+     * Where the neck of the {@code look-at} is once a frame of an animation that keeps its parts looking has them in place.
+     */
+    org.joml.Vector3f neck(int animation, int frame) {
+        return neck(this.necks, this.lookAt, animation, frame);
+    }
+
+    private static org.joml.Vector3f neck(org.joml.Vector3f[][] necks, LookAt lookAt, int animation, int frame) {
+        return necks[animation] == null || necks[animation][frame] == null ? lookAt.pivot : necks[animation][frame];
     }
 
     private static boolean[] movesLook(List<DisplayAnimation> animations, LookAt lookAt) {
@@ -1061,6 +1088,7 @@ final class DisplayModel {
     private static List<Element> withCullingBox(NmsBridge nms, List<Element> elements, List<DisplayAnimation> animations, LookAt lookAt,
                                                 boolean[] composes, boolean[] carried, float lift) {
         List<Element> boxed = new ArrayList<>(elements.size());
+        org.joml.Vector3f[][] necks = necks(animations, lookAt, composes);
         for (int part = 0; part < elements.size(); part++) {
             Element element = elements.get(part);
             if (!element.drawn() || element.shape() == null) {
@@ -1074,23 +1102,27 @@ final class DisplayModel {
             if (lookAt != null && lookAt.turns(part)) {
                 // the turns towards the players: as far as they go each way, and on the way
                 List<Transformation> bases = new ArrayList<>();
+                List<org.joml.Vector3f> around = new ArrayList<>();
                 bases.add(element.transformation());
+                around.add(lookAt.pivot);
                 // turned from each pose the animations that keep it looking give it too
                 for (int a = 0; composes != null && a < animations.size(); a++) {
                     if (!composes[a]) {
                         continue;
                     }
-                    for (DisplayAnimation.Frame frame : animations.get(a).frames) {
-                        int i = java.util.Arrays.binarySearch(frame.parts(), part);
-                        if (i >= 0 && frame.targets()[i] != null) {
-                            bases.add(frame.targets()[i]);
+                    DisplayAnimation.Frame[] frames = animations.get(a).frames;
+                    for (int f = 0; f < frames.length; f++) {
+                        int i = java.util.Arrays.binarySearch(frames[f].parts(), part);
+                        if (i >= 0 && frames[f].targets()[i] != null) {
+                            bases.add(frames[f].targets()[i]);
+                            around.add(neck(necks, lookAt, a, f));
                         }
                     }
                 }
-                for (Transformation base : bases) {
+                for (int b = 0; b < bases.size(); b++) {
                     for (int yaw = -2; yaw <= 2; yaw++) {
                         for (int pitch = -2; pitch <= 2; pitch++) {
-                            reach(element, lookAt.turned(base, lookAt.turn(lookAt.maxYaw * yaw / 2f, lookAt.maxPitch * pitch / 2f)), reach);
+                            reach(element, LookAt.turned(bases.get(b), lookAt.turn(lookAt.maxYaw * yaw / 2f, lookAt.maxPitch * pitch / 2f), around.get(b)), reach);
                         }
                     }
                 }
