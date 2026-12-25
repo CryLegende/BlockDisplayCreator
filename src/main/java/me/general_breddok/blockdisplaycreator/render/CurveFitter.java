@@ -251,7 +251,8 @@ final class CurveFitter {
      * (a rotation, then a translation), as the frames say, then as its pieces draw it. What holds on to it keeps, seen from
      * it, the motion of its own frames, and goes with it as drawn: the two stay together whatever their pieces are.
      *
-     * @param cuts the ticks its pieces start and end at
+     * @param cuts the ticks its pieces start and end at; null for something that is not drawn and moves all the parts alike:
+     *             what it adds is their own motion
      */
     private record Ride(double[][] written, double[][] drawn, TreeSet<Integer> cuts) {
         /**
@@ -269,7 +270,7 @@ final class CurveFitter {
                 still[h] = new double[]{0, 0, 0, 1, 0, 0, 0};
                 moved[h] = new double[]{0, 0, 0, 1, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2};
             }
-            return new Ride(still, moved, new TreeSet<>());
+            return new Ride(still, moved, null);
         }
 
         /**
@@ -384,7 +385,7 @@ final class CurveFitter {
             }
             for (int p = 0; rides != null && p < rides.length; p++) {
                 // goes with what it holds on to as long as that moves
-                end = rides[p] == null || rides[p].cuts.isEmpty() ? end : Math.max(end, rides[p].cuts.last());
+                end = rides[p] == null || rides[p].cuts == null || rides[p].cuts.isEmpty() ? end : Math.max(end, rides[p].cuts.last());
             }
             this.length = loop ? duration : end;
             // the client: a new pose starts from where the one before has taken the part
@@ -714,6 +715,13 @@ final class CurveFitter {
             return this.channel.rest[slot];
         }
 
+        /**
+         * Whether some of the parts hold on to others.
+         */
+        boolean held() {
+            return this.rides != null && Arrays.stream(this.rides).anyMatch(ride -> ride != null && ride.cuts != null);
+        }
+
         boolean jumps() {
             return this.stretches.stream().anyMatch(stretch -> stretch.jump);
         }
@@ -726,7 +734,7 @@ final class CurveFitter {
             TreeSet<Integer> marks = new TreeSet<>(List.of(0, this.length));
             this.stretches.forEach(stretch -> marks.add(stretch.from));
             for (Ride ride : this.rides) {
-                if (ride != null) {
+                if (ride != null && ride.cuts != null) {
                     ride.cuts.forEach(cut -> marks.add(this.loop ? Math.floorMod(cut - this.origin, this.length) : Math.max(0, Math.min(this.length, cut))));
                 }
             }
@@ -916,15 +924,16 @@ final class CurveFitter {
             }
             double[] speed = new double[n];
             // how the parts move by themselves, seen from what they hold on to
+            boolean held = motion.held();
             double[] ownSpeed = new double[n];
             for (int t = 0; t < n; t++) {
                 speed[t] = apart(this.after[t], this.before[t + 1]);
-                ownSpeed[t] = motion.rides == null ? speed[t] : apart(points(motion.alone(t, false), followed), points(motion.alone(t + 1, true), followed));
+                ownSpeed[t] = !held ? speed[t] : apart(points(motion.alone(t, false), followed), points(motion.alone(t + 1, true), followed));
             }
             this.heading = new double[n + 1][this.count][3];
             this.single = new boolean[n + 1];
             double[] cornered = new double[n + 1];
-            if (motion.rides != null) {
+            if (held) {
                 int[] marks = motion.marks();
                 for (int m = 0; m + 1 < marks.length; m++) {
                     this.single[marks[m]] = marks[m + 1] == marks[m] + 1;
@@ -960,7 +969,7 @@ final class CurveFitter {
                 }
                 this.far[t] = Math.max(NEAR, Math.min(FAR, SMALL * way));
                 this.along[t] = this.far[t];
-                if (motion.rides != null) {
+                if (held) {
                     // what goes with another part strays from it as little as it can
                     this.far[t] = Math.max(this.far[t], 1.05 * cornered[t]);
                     this.along[t] = this.far[t];
@@ -972,7 +981,7 @@ final class CurveFitter {
                     double[][] on = this.after[t];
                     double[][] next = tick(t) < 0 || this.jump[t] ? on : this.before[t + 1 > n ? 1 : t + 1];
                     double[][] last = tick(t - 1) < 0 || this.jump[t] ? on : this.after[t == 0 ? n - 1 : t - 1];
-                    double[][] written = points(motion.written(t), followed);
+                    double[][] written = points(motion.carried(motion.written(t), t), followed);
                     for (int k = 0; k < this.count; k++) {
                         double[] way1 = minus(next[k], last[k]);
                         double long1 = length(way1);
@@ -1832,8 +1841,12 @@ final class CurveFitter {
         Seen seen = new Seen(motion, followed, price);
         double[] total = new double[1];
         List<Integer> pieces = cut(seen, total);
-        if (motion.rides != null && pieces == null) {
+        if (motion.held() && pieces == null) {
             pieces = Arrays.stream(motion.marks()).boxed().toList();
+        }
+        if (motion.rides != null && pieces == null) {
+            // two ticks at a time: not cheap, but it goes where it should
+            pieces = java.util.stream.IntStream.rangeClosed(0, motion.length).filter(t -> t % 2 == 0 || t == motion.length).boxed().toList();
         }
         if (pieces == null || motion.rides == null && writtenCost(seen, followed) <= total[0] + KEEP) {
             return asWritten;
