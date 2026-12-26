@@ -78,6 +78,12 @@ final class NmsBridge {
      */
     private final MethodHandle newStep;
     private final MethodHandle newDelta;
+    /**
+     * Makes the entities of a summon command without a world, or null on a server that names it otherwise: models are then
+     * read from entities summoned for an instant.
+     */
+    @Nullable
+    private final Maker maker;
 
     private NmsBridge() throws ReflectiveOperationException {
         MethodHandles.Lookup lookup = MethodHandles.lookup();
@@ -100,9 +106,11 @@ final class NmsBridge {
         String packets = "net.minecraft.network.protocol.game.";
         this.newAddEntity = lookup.findConstructor(Class.forName(packets + "ClientboundAddEntityPacket"),
                 MethodType.methodType(void.class, int.class, UUID.class, double.class, double.class, double.class,
-                        float.class, float.class, type.getReturnType(), int.class, vec3, double.class));
+                        float.class, float.class, type.getReturnType(), int.class, vec3, double.class))
+                .asType(MethodType.methodType(Object.class, int.class, UUID.class, double.class, double.class, double.class,
+                        float.class, float.class, Object.class, int.class, Object.class, double.class));
         this.newSetData = lookup.findConstructor(Class.forName(packets + "ClientboundSetEntityDataPacket"),
-                MethodType.methodType(void.class, int.class, List.class));
+                MethodType.methodType(void.class, int.class, List.class)).asType(MethodType.methodType(Object.class, int.class, List.class));
         this.newRemove = lookup.findConstructor(Class.forName(packets + "ClientboundRemoveEntitiesPacket"),
                 MethodType.methodType(void.class, int[].class));
         this.newBundle = lookup.findConstructor(Class.forName(packets + "ClientboundBundlePacket"),
@@ -192,6 +200,15 @@ final class NmsBridge {
             running = null;
         }
         this.runningCommand = running;
+
+        Maker maker;
+        try {
+            maker = new Maker(entity, type.getDeclaringClass().getClassLoader());
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            maker = null;
+            this.losses.add("models are read from entities summoned for an instant, on the server thread: a tick waits for each one read (" + e + ")");
+        }
+        this.maker = maker;
     }
 
     /**
@@ -237,6 +254,202 @@ final class NmsBridge {
             return action.get();
         } finally {
             context.set(running);
+        }
+    }
+
+    /**
+     * Makes entities as the summon command does, from the text it is given, without adding them to a world: the game reads the
+     * text, creates each entity and seats its passengers on it. Nothing of that is bound to the server thread, but for a text
+     * that names players or scores (see {@link #asksServer}): the world is only told to the entities, which never join it.
+     */
+    private static final class Maker {
+        private final Object level;
+        private final Method parse;
+        private final Method load;
+        /**
+         * What the game is told the entities are made for.
+         */
+        private final Object reason;
+        /**
+         * What is done to each entity made: nothing.
+         */
+        private final Object untouched;
+        private final Method putString;
+        private final Method get;
+        private final Method keys;
+        private final Method bukkit;
+
+        Maker(Class<?> entity, ClassLoader server) throws ReflectiveOperationException {
+            Object world = Bukkit.getWorlds().get(0);
+            this.level = world.getClass().getMethod("getHandle").invoke(world);
+            Class<?> compound = Class.forName("net.minecraft.nbt.CompoundTag", true, server);
+            this.parse = Class.forName("net.minecraft.nbt.TagParser", true, server).getMethod("parseCompoundFully", String.class);
+            Method found = null;
+            for (Method method : Class.forName("net.minecraft.world.entity.EntityType", true, server).getMethods()) {
+                Class<?>[] takes = method.getParameterTypes();
+                if (method.getName().equals("loadEntityRecursive") && takes.length == 4 && takes[0] == compound && takes[1].isInstance(this.level)) {
+                    found = method;
+                }
+            }
+            if (found == null) {
+                throw new NoSuchMethodException("EntityType.loadEntityRecursive");
+            }
+            this.load = found;
+            Class<?> reasons = Class.forName("net.minecraft.world.entity.EntitySpawnReason", true, server);
+            Object command = reasons.getField("COMMAND").get(null);
+            Class<?> asked = found.getParameterTypes()[2];
+            // an object holding the reason since Minecraft 26.4
+            this.reason = asked == reasons ? command : asked.getConstructor(reasons, boolean.class).newInstance(command, false);
+            Class<?> done = found.getParameterTypes()[3];
+            this.untouched = done == java.util.function.Function.class ? java.util.function.Function.identity() : done.getField("NOP").get(null);
+            this.putString = compound.getMethod("putString", String.class, String.class);
+            this.get = compound.getMethod("get", String.class);
+            this.keys = compound.getMethod("keySet");
+            this.bukkit = entity.getMethod("getBukkitEntity");
+            // the game still makes what it is asked: else models go on being read from summoned entities
+            Object test = parse("{Passengers:[{id:\"minecraft:item_display\"},{id:\"minecraft:text_display\",text:\"a\"}]}");
+            if (written(test) != 3 || asksServer(test) || made(make("minecraft:block_display", test)) != 3) {
+                throw new IllegalStateException("the entities of a summon command are made otherwise");
+            }
+        }
+
+        Object parse(String nbt) throws ReflectiveOperationException {
+            return this.parse.invoke(null, nbt);
+        }
+
+        @Nullable
+        Entity make(String type, Object tag) throws ReflectiveOperationException {
+            this.putString.invoke(tag, "id", type);
+            Object entity = this.load.invoke(null, tag, this.level, this.reason, this.untouched);
+            return entity == null ? null : (Entity) this.bukkit.invoke(entity);
+        }
+
+        /**
+         * How many entities a text writes: one and all its passengers.
+         */
+        int written(Object tag) throws ReflectiveOperationException {
+            int count = 1;
+            if (this.get.invoke(tag, "Passengers") instanceof Iterable<?> passengers) {
+                for (Object passenger : passengers) {
+                    count += passenger.getClass() == tag.getClass() ? written(passenger) : 1;
+                }
+            }
+            return count;
+        }
+
+        /**
+         * Whether a text display of a summon command has the game look for something in the world: a player, a score, the
+         * data of a block or an entity.
+         */
+        boolean asksServer(Object tag) throws ReflectiveOperationException {
+            Object text = this.get.invoke(tag, "text");
+            if (text != null && looksUp(text, tag.getClass())) {
+                return true;
+            }
+            if (this.get.invoke(tag, "Passengers") instanceof Iterable<?> passengers) {
+                for (Object passenger : passengers) {
+                    if (passenger.getClass() == tag.getClass() && asksServer(passenger)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private boolean looksUp(Object text, Class<?> compound) throws ReflectiveOperationException {
+            if (text.getClass() == compound) {
+                for (Object key : (java.util.Set<?>) this.keys.invoke(text)) {
+                    if (key.equals("selector") || key.equals("score") || key.equals("nbt") || looksUp(this.get.invoke(text, key), compound)) {
+                        return true;
+                    }
+                }
+            } else if (text instanceof List<?> parts) {
+                for (Object part : parts) {
+                    if (looksUp(part, compound)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+    }
+
+    /**
+     * How many entities an entity made of a summon command holds: itself and all its passengers.
+     */
+    static int made(@Nullable Entity entity) {
+        int count = entity == null ? 0 : 1;
+        if (entity != null) {
+            for (Entity passenger : entity.getPassengers()) {
+                count += made(passenger);
+            }
+        }
+        return count;
+    }
+
+    /**
+     * Whether the entities of a summon command can be made without a world, on any thread.
+     */
+    boolean canMake() {
+        return this.maker != null;
+    }
+
+    /**
+     * The data of a summon command as the game reads it.
+     *
+     * @throws IllegalArgumentException when it is not one, with what the game says of it
+     */
+    Object readNbt(String nbt) {
+        try {
+            return this.maker.parse(nbt);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            if (e.getCause() instanceof Error error) {
+                throw error;
+            }
+            throw new IllegalArgumentException(e.getCause().getMessage(), e.getCause());
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * Whether the entities of a summon command can only be made on the server thread: one of its texts is looked up in the
+     * world.
+     */
+    boolean asksServer(Object nbt) {
+        try {
+            return this.maker.asksServer(nbt);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * How many entities the data of a summon command writes.
+     */
+    int written(Object nbt) {
+        try {
+            return this.maker.written(nbt);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * The entity a summon command would summon, its passengers seated on it, in no world.
+     *
+     * @param type what it summons: minecraft:block_display
+     * @param nbt  its data, given by {@link #readNbt}
+     * @return null when the game makes nothing of it
+     */
+    @Nullable
+    Entity make(String type, Object nbt) {
+        try {
+            return this.maker.make(type, nbt);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            throw failure(e.getCause());
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
         }
     }
 
@@ -823,8 +1036,12 @@ final class NmsBridge {
          */
         List<?> lit(List<?> values, int packed) throws ReflectiveOperationException {
             List<Object> out = new java.util.ArrayList<>(values);
-            out.add(this.createValue.invoke(null, this.brightnessAccessor, packed));
+            out.add(light(packed));
             return List.copyOf(out);
+        }
+
+        Object light(int packed) throws ReflectiveOperationException {
+            return this.createValue.invoke(null, this.brightnessAccessor, packed);
         }
 
         /**
@@ -1061,6 +1278,26 @@ final class NmsBridge {
     }
 
     /**
+     * The synced value that gives a display entity the light of the given levels (0 to 15): the one {@link #litValues} adds.
+     */
+    Object lightValue(int blockLight, int skyLight) {
+        int index = blockLight << 4 | skyLight;
+        Object value = this.lights[index];
+        if (value == null) {
+            try {
+                value = this.poses.light(blockLight << 4 | skyLight << 20);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException(e);
+            }
+            // the same whoever makes it: two threads making it at once is no harm
+            this.lights[index] = value;
+        }
+        return value;
+    }
+
+    private final Object[] lights = new Object[256];
+
+    /**
      * Among the synced values of a display entity, the item it draws: none for a block, a text or nothing.
      */
     List<?> itemValue(List<?> values) {
@@ -1163,17 +1400,26 @@ final class NmsBridge {
         }
     }
 
-    Object spawnPacket(int id, UUID uuid, double x, double y, double z, float pitch, float yaw, Object type) {
+    Object spawnPacket(int id, double x, double y, double z, float pitch, float yaw, Object type) {
         try {
-            return this.newAddEntity.invoke(id, uuid, x, y, z, pitch, yaw, type, 0, this.noMovement, 0.0d);
+            return (Object) this.newAddEntity.invokeExact(id, uuid(), x, y, z, pitch, yaw, type, 0, this.noMovement, 0.0d);
         } catch (Throwable e) {
             throw failure(e);
         }
     }
 
+    /**
+     * An UUID for an entity that only clients know: any will do, and one drawn from the secure numbers of the system costs more
+     * than all the rest of its packet.
+     */
+    private static UUID uuid() {
+        java.util.concurrent.ThreadLocalRandom random = java.util.concurrent.ThreadLocalRandom.current();
+        return new UUID(random.nextLong() & ~0xF000L | 0x4000L, random.nextLong() & 0x3FFFFFFFFFFFFFFFL | 0x8000000000000000L);
+    }
+
     Object dataPacket(int id, List<?> values) {
         try {
-            return this.newSetData.invoke(id, values);
+            return (Object) this.newSetData.invokeExact(id, (List) values);
         } catch (Throwable e) {
             throw failure(e);
         }

@@ -69,7 +69,16 @@ final class PlacedDisplay {
      */
     boolean gliding;
 
+    /**
+     * What its chunk keeps of it, from when a worker prepared it to when it is shown; null after.
+     */
+    me.general_breddok.blockdisplaycreator.custom.block.StoredBlock stored;
     DisplayModel model;
+    /**
+     * What the blocks of its model that stand as it does are sent, null while it is not worked out for them: it then works out
+     * what it needs, part by part.
+     */
+    Stance stance;
     int[] entityIds;
     /**
      * For each animation of the model, the tick it was started at by a click or the placement, -1 while it rests.
@@ -220,6 +229,30 @@ final class PlacedDisplay {
     }
 
     /**
+     * Makes, for nobody, what a player who comes to see the block is sent: it as he gets it, then the frames of its animations.
+     */
+    void rehearse(DisplayModel model, NmsBridge nms) {
+        bind(model, new int[model.elements.size()], model.hasCarrier() ? 0 : -1);
+        spawnPacket(nms, null, 0, model.spin != null ? 0f : Float.NaN);
+        for (int a = 0; a < model.animations.size(); a++) {
+            DisplayAnimation animation = model.animations.get(a);
+            boolean loop = animation.trigger == DisplayAnimation.Trigger.LOOP;
+            if (loop && a < 64) {
+                loopPosePacket(nms, 1L << a, 0, false, null);
+            }
+            for (int f = 0; f < animation.frames.length; f++) {
+                if (loop) {
+                    loopFramePacket(nms, a, f, false, null);
+                    settle(a, f);
+                } else {
+                    framePacket(nms, a, f);
+                }
+            }
+        }
+        removePacket(nms);
+    }
+
+    /**
      * Gives the block the model and the entity ids of another one shown to the same players: a placement preview that
      * moves keeps its entities, and is teleported instead of being created again.
      */
@@ -229,6 +262,7 @@ final class PlacedDisplay {
 
     private void bind(DisplayModel model, int[] ids, int carrier) {
         this.model = model;
+        this.stance = model.stance(way());
         this.entityIds = ids;
         if (carrier >= 0) {
             this.carrierId = carrier;
@@ -286,6 +320,7 @@ final class PlacedDisplay {
             }
         }
         this.model = model;
+        this.stance = model.stance(way());
         this.lowered = null;
         this.publicStamp++;
         this.privateStamp++;
@@ -476,7 +511,7 @@ final class PlacedDisplay {
                 int part = played.parts()[i];
                 int varying = this.model.varying[part];
                 if (varying != 0 && !skip[part] && (lookAt == null || !lookAt.turns(part))) {
-                    parts.add(nms.dataPacket(this.entityIds[part], nms.varyingValues(sent(nms, part, played.moving()[i]), varying)));
+                    parts.add(nms.dataPacket(this.entityIds[part], wholeValues(nms, animation, frame, i)));
                 }
             }
             return parts.isEmpty() ? null : nms.bundle(parts);
@@ -493,8 +528,7 @@ final class PlacedDisplay {
                 int part = played.parts()[i];
                 int varying = this.model.varying[part];
                 if (varying != 0 && (lookAt == null || !lookAt.turns(part))) {
-                    // the fields are left out once the values are sized and raised: those add a missing scale or translation
-                    parts.add(nms.dataPacket(this.entityIds[part], nms.varyingValues(sent(nms, part, played.moving()[i]), varying)));
+                    parts.add(nms.dataPacket(this.entityIds[part], wholeValues(nms, animation, frame, i)));
                 }
             }
             packets[frame] = parts.isEmpty() ? NOTHING : nms.bundle(parts);
@@ -529,7 +563,7 @@ final class PlacedDisplay {
         }
         if (skip != null || mixed) {
             // made afresh: the parts a client may not hold go whole
-            return loopFrame(nms, played, masks, lookAt, skip, mixed);
+            return loopFrame(nms, animation, frame, masks, lookAt, skip, mixed);
         }
         Object[][] all = lookAt != null ? this.unturnedDeltaPackets : this.deltaPackets;
         Object[] packets = all[animation];
@@ -537,27 +571,27 @@ final class PlacedDisplay {
             packets = all[animation] = new Object[this.model.animations.get(animation).frames.length];
         }
         if (packets[frame] == null) {
-            Object packet = loopFrame(nms, played, masks, lookAt, null, false);
+            Object packet = loopFrame(nms, animation, frame, masks, lookAt, null, false);
             packets[frame] = packet == null ? NOTHING : packet;
         }
         return packets[frame] == NOTHING ? null : packets[frame];
     }
 
-    private Object loopFrame(NmsBridge nms, DisplayAnimation.Frame played, byte[] masks, @org.jetbrains.annotations.Nullable LookAt lookAt,
+    private Object loopFrame(NmsBridge nms, int animation, int frame, byte[] masks, @org.jetbrains.annotations.Nullable LookAt lookAt,
                              boolean @org.jetbrains.annotations.Nullable [] skip, boolean wholeWhenUnsure) {
+        DisplayAnimation.Frame played = this.model.animations.get(animation).frames[frame];
         List<Object> parts = new ArrayList<>(played.parts().length);
         for (int i = 0; i < played.parts().length; i++) {
             int part = played.parts()[i];
             int varying = this.model.varying[part];
             if (varying != 0 && (skip == null || !skip[part]) && (lookAt == null || !lookAt.turns(part))) {
                 boolean whole = wholeWhenUnsure && this.unsure[part];
-                if (!whole && (masks[i] == DisplayModel.HELD || masks[i] == DisplayModel.HELD_UNEVEN)) {
+                if (!whole && DisplayModel.isHeld(masks[i])) {
                     // it is there already
                     continue;
                 }
-                int fields = whole ? varying | DisplayModel.DURATION : masks[i];
-                // the fields are left out once the values are sized and raised: those add a missing scale or translation
-                parts.add(nms.dataPacket(this.entityIds[part], nms.frameValues(sent(nms, part, played.moving()[i]), fields)));
+                parts.add(nms.dataPacket(this.entityIds[part], whole ? wholeValues(nms, animation, frame, i)
+                        : this.stance != null ? this.stance.delta[animation][frame][i] : nms.frameValues(sent(nms, part, played.moving()[i]), masks[i])));
             }
         }
         return parts.isEmpty() ? null : nms.bundle(parts);
@@ -603,7 +637,7 @@ final class PlacedDisplay {
                 int part = played.parts()[i];
                 if (!posed[part]) {
                     posed[part] = true;
-                    parts.add(nms.dataPacket(this.entityIds[part], sent(nms, part, played.jumping()[i])));
+                    parts.add(nms.dataPacket(this.entityIds[part], jumpValues(nms, animation, frame, i)));
                 }
             }
         }
@@ -813,7 +847,7 @@ final class PlacedDisplay {
                     continue;
                 }
                 posed[part] = true;
-                List<?> values = played.jumping()[i];
+                List<?> values = null;
                 org.bukkit.util.Transformation target = played.targets()[i];
                 if (following != null && (left > beyond || left == played.over() && left > 0) && target != null) {
                     org.bukkit.util.Transformation from = poseBefore(frames, last, k, part, target);
@@ -824,7 +858,7 @@ final class PlacedDisplay {
                         following[part] = true;
                     }
                 }
-                out.add(nms.dataPacket(this.entityIds[part], sent(nms, part, values)));
+                out.add(nms.dataPacket(this.entityIds[part], values == null ? jumpValues(nms, animation, frame, i) : sent(nms, part, values)));
             }
         }
     }
@@ -847,6 +881,60 @@ final class PlacedDisplay {
             }
         }
         return target;
+    }
+
+    /**
+     * The values that start a part of a frame towards its pose: those of the frame as the block stands, without the fields no pose of the
+     * part changes. These are left out once the values are sized and raised, which adds a missing scale or translation.
+     *
+     * @param i the place of the part in the frame
+     */
+    private List<?> wholeValues(NmsBridge nms, int animation, int frame, int i) {
+        if (this.stance != null) {
+            return this.stance.whole[animation][frame][i];
+        }
+        DisplayAnimation.Frame played = this.model.animations.get(animation).frames[frame];
+        int part = played.parts()[i];
+        return nms.varyingValues(sent(nms, part, played.moving()[i]), this.model.varying[part]);
+    }
+
+    /**
+     * The values that put a part of a frame in its pose at once, as the block stands.
+     */
+    private List<?> jumpValues(NmsBridge nms, int animation, int frame, int i) {
+        if (this.stance != null) {
+            return this.stance.jump[animation][frame][i];
+        }
+        DisplayAnimation.Frame played = this.model.animations.get(animation).frames[frame];
+        return sent(nms, played.parts()[i], played.jumping()[i]);
+    }
+
+    /**
+     * How the block stands: what it is sent is the same for all those of its model that stand so (see {@link Stance}).
+     */
+    Stance.Way way() {
+        List<Float> pitches = new ArrayList<>(this.model.pitches.length);
+        for (float summoned : this.model.pitches) {
+            float tipped = (float) pose(summoned)[4];
+            pitches.add(this.model.lift > 0 || tipped == 0 ? tipped : 1f);
+        }
+        return new Stance.Way(this.fixedPose != null, scale(), pitches);
+    }
+
+    /**
+     * A block of the same model placed, turned and sized as this one, that shares nothing that changes with it: for another thread to work
+     * out what this one is sent.
+     */
+    PlacedDisplay twin(DisplayModel model) {
+        PlacedDisplay twin = new PlacedDisplay(this.world, this.x, this.y, this.z, this.modelName, this.rotation);
+        twin.baseX = this.baseX;
+        twin.baseY = this.baseY;
+        twin.baseZ = this.baseZ;
+        twin.fixedPose = this.fixedPose;
+        twin.shownFor = this.shownFor;
+        System.arraycopy(this.shift, 0, twin.shift, 0, this.shift.length);
+        twin.model = model;
+        return twin;
     }
 
     /**
@@ -890,7 +978,7 @@ final class PlacedDisplay {
 
     private org.joml.Vector3f lowered(int part) {
         if (this.lowered == null) {
-            org.joml.Vector3f[] all = new org.joml.Vector3f[this.entityIds.length];
+            org.joml.Vector3f[] all = new org.joml.Vector3f[this.model.elements.size()];
             double carrierPitch = pose(this.model.elements.get(0).pitch())[4];
             for (int i = 0; i < all.length; i++) {
                 if (!this.model.carried(i)) {
@@ -1126,6 +1214,7 @@ final class PlacedDisplay {
         this.shift[3] = yaw;
         this.shift[4] = pitch;
         this.shift[5] = scale;
+        this.stance = this.model == null ? null : this.model.stance(way());
         this.spawnPacket = null;
         this.lookCentre = null;
         this.lookBack = null;
@@ -2021,9 +2110,10 @@ final class PlacedDisplay {
         List<Object> packets = new ArrayList<>(elements.size() * 2 + 3);
         double[] at = this.model.hasCarrier() ? carrierAt(offset) : null;
         if (at != null) {
-            packets.add(nms.spawnPacket(this.carrierId, UUID.randomUUID(), at[0], at[1], at[2], (float) at[4], (float) at[3], this.model.carrierType));
+            packets.add(nms.spawnPacket(this.carrierId, at[0], at[1], at[2], (float) at[4], (float) at[3], this.model.carrierType));
             packets.add(nms.dataPacket(this.carrierId, nms.teleportDurationValues(Math.max(0, glide))));
         }
+        Light light = new Light();
         for (int i = 0; i < elements.size(); i++) {
             DisplayModel.Element element = elements.get(i);
             double[] pose = pose(element.pitch());
@@ -2031,18 +2121,13 @@ final class PlacedDisplay {
             double sink = riding ? 0 : sink(i);
             boolean turning = spinning && this.model.spin.turns(i);
             float yaw = (float) pose[3] + (turning ? spin : 0);
-            packets.add(nms.spawnPacket(this.entityIds[i], UUID.randomUUID(), riding ? at[0] : pose[0], riding ? at[1] : pose[1] - sink,
+            packets.add(nms.spawnPacket(this.entityIds[i], riding ? at[0] : pose[0], riding ? at[1] : pose[1] - sink,
                     riding ? at[2] : pose[2], (float) pose[4], yaw, element.type()));
             if (turning) {
                 // a client glides the rotations of the spin over the time between two
                 packets.add(nms.dataPacket(this.entityIds[i], nms.teleportDurationValues(this.model.spin.step)));
             }
-            List<?> data = upright(element) ? element.upright() : element.data();
-            if (sink > 0) {
-                org.bukkit.block.Block lit = this.world.getBlockAt((int) Math.floor(pose[0]), (int) Math.floor(pose[1]), (int) Math.floor(pose[2]));
-                data = nms.litValues(data, lit.getLightFromBlocks(), lit.getLightFromSky());
-            }
-            data = sent(nms, i, data);
+            List<?> data = restValues(nms, i, pose, sink > 0, light);
             if (!data.isEmpty()) {
                 packets.add(nms.dataPacket(this.entityIds[i], data));
             }
@@ -2091,6 +2176,48 @@ final class PlacedDisplay {
     }
 
     /**
+     * The light of the block, read once for all the parts that need it.
+     */
+    private final class Light {
+        private int blocks = -1;
+        private int sky;
+
+        private void read(double[] pose) {
+            if (this.blocks < 0) {
+                org.bukkit.block.Block lit = PlacedDisplay.this.world.getBlockAt((int) Math.floor(pose[0]), (int) Math.floor(pose[1]), (int) Math.floor(pose[2]));
+                this.blocks = lit.getLightFromBlocks();
+                this.sky = lit.getLightFromSky();
+            }
+        }
+    }
+
+    /**
+     * The values a part is created with, as the block stands. The culling box of a model is that of a model standing upright on its block.
+     *
+     * @param lowered whether it stands lower than the block: a client lights an entity where it stands, this one keeps the light of the block
+     */
+    private List<?> restValues(NmsBridge nms, int part, double[] pose, boolean lowered, Light light) {
+        if (this.stance == null) {
+            DisplayModel.Element element = this.model.elements.get(part);
+            List<?> data = upright(element) ? element.upright() : element.data();
+            if (lowered) {
+                light.read(pose);
+                data = nms.litValues(data, light.blocks, light.sky);
+            }
+            return sent(nms, part, data);
+        }
+        List<?> data = this.stance.rest[part];
+        int at = this.stance.lightAt[part];
+        if (at < 0) {
+            return data;
+        }
+        light.read(pose);
+        Object[] lit = data.toArray();
+        lit[at] = nms.lightValue(light.blocks, light.sky);
+        return List.of(lit);
+    }
+
+    /**
      * The packet that makes a client create every display entity of the block, in one frame.
      */
     Object spawnPacket(NmsBridge nms) {
@@ -2099,19 +2226,13 @@ final class PlacedDisplay {
         if (this.spawnPacket == null) {
             List<DisplayModel.Element> elements = this.model.elements;
             List<Object> packets = new ArrayList<>(elements.size() * 2);
+            Light light = new Light();
             for (int i = 0; i < elements.size(); i++) {
                 DisplayModel.Element element = elements.get(i);
                 double[] pose = pose(element.pitch());
                 double sink = sink(i);
-                packets.add(nms.spawnPacket(this.entityIds[i], UUID.randomUUID(), pose[0], pose[1] - sink, pose[2], (float) pose[4], (float) pose[3], element.type()));
-                // the culling box of a model is that of a model standing upright on its block
-                List<?> data = upright(element) ? element.upright() : element.data();
-                if (sink > 0) {
-                    // a client lights an entity where it stands: the lowered one keeps the light of the block
-                    org.bukkit.block.Block lit = this.world.getBlockAt((int) Math.floor(pose[0]), (int) Math.floor(pose[1]), (int) Math.floor(pose[2]));
-                    data = nms.litValues(data, lit.getLightFromBlocks(), lit.getLightFromSky());
-                }
-                data = sent(nms, i, data);
+                packets.add(nms.spawnPacket(this.entityIds[i], pose[0], pose[1] - sink, pose[2], (float) pose[4], (float) pose[3], element.type()));
+                List<?> data = restValues(nms, i, pose, sink > 0, light);
                 if (!data.isEmpty()) {
                     packets.add(nms.dataPacket(this.entityIds[i], data));
                 }
@@ -2205,22 +2326,17 @@ final class PlacedDisplay {
         List<Object> packets = new ArrayList<>(elements.size() * 2 + 3);
         double[] at = this.model.hasCarrier() ? carrierAt(null) : null;
         if (at != null) {
-            packets.add(nms.spawnPacket(this.carrierId, UUID.randomUUID(), at[0], at[1], at[2], (float) at[4], (float) at[3], this.model.carrierType));
+            packets.add(nms.spawnPacket(this.carrierId, at[0], at[1], at[2], (float) at[4], (float) at[3], this.model.carrierType));
         }
+        Light light = new Light();
         for (int i = 0; i < elements.size(); i++) {
             DisplayModel.Element element = elements.get(i);
             double[] pose = pose(element.pitch());
             boolean riding = at != null && this.model.carried(i);
             double sink = riding ? 0 : sink(i);
-            packets.add(nms.spawnPacket(this.entityIds[i], UUID.randomUUID(), riding ? at[0] : pose[0], riding ? at[1] : pose[1] - sink,
+            packets.add(nms.spawnPacket(this.entityIds[i], riding ? at[0] : pose[0], riding ? at[1] : pose[1] - sink,
                     riding ? at[2] : pose[2], (float) pose[4], (float) pose[3], element.type()));
-            List<?> data = upright(element) ? element.upright() : element.data();
-            if (sink > 0) {
-                // lowered, it keeps the light of the block, as when placed
-                org.bukkit.block.Block lit = this.world.getBlockAt((int) Math.floor(pose[0]), (int) Math.floor(pose[1]), (int) Math.floor(pose[2]));
-                data = nms.litValues(data, lit.getLightFromBlocks(), lit.getLightFromSky());
-            }
-            data = sent(nms, i, data);
+            List<?> data = restValues(nms, i, pose, sink > 0, light);
             List<Object> values = new ArrayList<>(data.size() + extra.size());
             values.addAll(data);
             values.addAll(extra);

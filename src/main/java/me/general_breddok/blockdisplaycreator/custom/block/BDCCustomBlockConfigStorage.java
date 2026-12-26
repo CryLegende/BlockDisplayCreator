@@ -23,10 +23,13 @@ import org.jetbrains.annotations.Nullable;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 
@@ -46,8 +49,37 @@ public class BDCCustomBlockConfigStorage implements CustomBlockStorage {
      *                    Writing the data of a large model as text takes time: it is done here, when the files are read
      *                    off the main thread, rather than each time the model is summoned
      * @param repository  the files they come from, null until they are read
+     * @param conditional the custom blocks only some players are sent ({@code display.visible-if})
+     * @param hoverNames  the name each shows while a player aims at it, for those that have one
      */
-    private record Loaded(Map<String, AbstractCustomBlock> blocks, Map<String, List<String[]>> summonTexts, @Nullable CustomBlockRepository repository) {
+    private record Loaded(Map<String, AbstractCustomBlock> blocks, Map<String, List<String[]>> summonTexts, @Nullable CustomBlockRepository repository,
+                          Set<String> conditional, Map<String, String> hoverNames) {
+
+        static Loaded of(Map<String, AbstractCustomBlock> blocks, Map<String, List<String[]>> summonTexts, @Nullable CustomBlockRepository repository) {
+            Loaded loaded = new Loaded(blocks, summonTexts, repository, new HashSet<>(), new HashMap<>());
+            if (repository != null) {
+                repository.getFiles().forEach(file -> loaded.tell(file.getName(), file));
+            }
+            return loaded;
+        }
+
+        /**
+         * What the file of a custom block says of it apart from the block itself. Only while this is made.
+         */
+        private void tell(String name, @Nullable CustomBlockConfigurationFile file) {
+            this.conditional.remove(name);
+            this.hoverNames.remove(name);
+            if (file == null) {
+                return;
+            }
+            if (file.get("display.visible-if") != null) {
+                this.conditional.add(name);
+            }
+            String hoverName = HoverNames.read(file);
+            if (hoverName != null) {
+                this.hoverNames.put(name, hoverName);
+            }
+        }
 
         Loaded with(String name, @Nullable AbstractCustomBlock block, @Nullable List<String[]> texts) {
             Map<String, AbstractCustomBlock> blocks = new LinkedHashMap<>(this.blocks);
@@ -62,11 +94,14 @@ public class BDCCustomBlockConfigStorage implements CustomBlockStorage {
             } else {
                 summonTexts.put(name, texts);
             }
-            return new Loaded(blocks, summonTexts, this.repository);
+            Loaded next = new Loaded(blocks, summonTexts, this.repository, new HashSet<>(this.conditional), new HashMap<>(this.hoverNames));
+            next.tell(name, block == null || this.repository == null ? null : this.repository.getFile(name));
+            return next;
         }
     }
 
-    private volatile Loaded loaded = new Loaded(Map.of(), Map.of(), null);
+    private volatile Loaded loaded = Loaded.of(Map.of(), Map.of(), null);
+    private final Set<String> renamed = new HashSet<>();
     private final JavaPlugin plugin;
 
     public BDCCustomBlockConfigStorage(@NotNull JavaPlugin plugin) {
@@ -87,6 +122,25 @@ public class BDCCustomBlockConfigStorage implements CustomBlockStorage {
     @NotNull
     public Map<String, List<String[]>> getSummonTexts() {
         return this.loaded.summonTexts();
+    }
+
+    /**
+     * Whether only some players are sent the custom block of a name: its file has a {@code display.visible-if}.
+     */
+    public boolean isConditional(@NotNull String name) {
+        return this.loaded.conditional().contains(name);
+    }
+
+    public boolean hasConditional() {
+        return !this.loaded.conditional().isEmpty();
+    }
+
+    /**
+     * The name the custom blocks of a name show while a player aims at them, its colours applied; null for none.
+     */
+    @Nullable
+    public String getHoverName(@NotNull String name) {
+        return this.loaded.hoverNames().get(name);
     }
 
     // ---------- Reading ----------
@@ -173,7 +227,7 @@ public class BDCCustomBlockConfigStorage implements CustomBlockStorage {
             problems.add(problem + ". The block " + name + " keeps what it had");
         });
         problems.addAll(repository.getProblems());
-        return new Loaded(blocks, summonTexts, repository);
+        return Loaded.of(blocks, summonTexts, repository);
     }
 
     @Override
@@ -312,11 +366,32 @@ public class BDCCustomBlockConfigStorage implements CustomBlockStorage {
     }
 
     private synchronized void use(Loaded read) {
+        Map<String, String> before = this.loaded.hoverNames();
+        read.hoverNames().forEach((name, hoverName) -> {
+            if (!hoverName.equals(before.get(name))) {
+                this.renamed.add(name);
+            }
+        });
+        for (String name : before.keySet()) {
+            if (!read.hoverNames().containsKey(name)) {
+                this.renamed.add(name);
+            }
+        }
         this.loaded = read;
     }
 
     private synchronized void replace(String name, @Nullable AbstractCustomBlock block, @Nullable List<String[]> texts) {
-        this.loaded = this.loaded.with(name, block, texts);
+        use(this.loaded.with(name, block, texts));
+    }
+
+    /**
+     * The custom blocks whose hover name is not what it was when this was last asked.
+     */
+    @NotNull
+    public synchronized Set<String> takeRenamed() {
+        Set<String> taken = Set.copyOf(this.renamed);
+        this.renamed.clear();
+        return taken;
     }
 
     @Override

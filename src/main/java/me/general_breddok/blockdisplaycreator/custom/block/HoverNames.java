@@ -8,9 +8,6 @@ import org.bukkit.entity.Interaction;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-
 /**
  * The name a custom block shows while a player aims at it: {@code hover-name} at the root of its file, legacy colour
  * codes ({@code &6}, {@code &x&A&B&C&D&E&F}, {@code #ABCDEF}) allowed. It is the custom name, never shown for good, of the
@@ -18,7 +15,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * a named mob, and nothing is sent or computed by the server for it. A file without the key (or with an empty one)
  * has no hover name, and a block without a click box (no width nor height) has nothing to aim at.
  * <p>
- * The names are read from the files once per block name; {@link #invalidate()} forgets them when the files are read again.
+ * The names are read with the files (see {@link BDCCustomBlockConfigStorage#getHoverName}).
  */
 public final class HoverNames {
 
@@ -27,25 +24,7 @@ public final class HoverNames {
      */
     public static final String KEY = "hover-name";
 
-    private static final String NONE = "";
-
-    private static volatile Map<String, String> names = new ConcurrentHashMap<>();
-
     private HoverNames() {
-    }
-
-    /**
-     * Forgets every name read: the files were read again.
-     */
-    public static void invalidate() {
-        names = new ConcurrentHashMap<>();
-    }
-
-    /**
-     * Forgets the name of one block: its file was read again.
-     */
-    public static void invalidate(@NotNull String blockName) {
-        names.remove(blockName);
     }
 
     /**
@@ -53,26 +32,20 @@ public final class HoverNames {
      */
     @Nullable
     public static String of(@Nullable String blockName) {
-        if (blockName == null) {
-            return null;
-        }
-        String name = names.computeIfAbsent(blockName, HoverNames::read);
-        return name.isEmpty() ? null : name;
+        BlockDisplayCreator plugin = BlockDisplayCreator.getInstance();
+        return blockName == null || plugin == null ? null : plugin.getCustomBlockStorage().getHoverName(blockName);
     }
 
-    private static String read(String blockName) {
-        BlockDisplayCreator plugin = BlockDisplayCreator.getInstance();
-        if (plugin == null || !(plugin.getCustomBlockService().getStorage() instanceof BDCCustomBlockConfigStorage storage)
-                || storage.getCustomBlockRepository() == null) {
-            return NONE;
-        }
-        CustomBlockConfigurationFile file = storage.getCustomBlockRepository().getFile(blockName);
-        Object raw = file == null ? null : file.get(KEY);
-        if (!(raw instanceof String text) || text.isBlank()) {
-            return NONE;
+    /**
+     * The hover name a file gives its blocks, its colours applied, null for none.
+     */
+    @Nullable
+    static String read(@NotNull CustomBlockConfigurationFile file) {
+        if (!(file.get(KEY) instanceof String text) || text.isBlank()) {
+            return null;
         }
         String colored = ChatUtil.color(text.strip());
-        return ChatColor.stripColor(colored).isBlank() ? NONE : colored;
+        return ChatColor.stripColor(colored).isBlank() ? null : colored;
     }
 
     /**

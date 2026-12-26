@@ -20,7 +20,6 @@ import org.joml.Vector3f;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.UUID;
 
 /**
  * The tool a player moves one custom block shown through packets with: three arrows to move it along an axis,
@@ -306,13 +305,13 @@ final class Gizmo {
 
         List<Object> packets = new ArrayList<>();
         for (Piece piece : this.pieces) {
-            packets.add(nms.spawnPacket(piece.id, UUID.randomUUID(), this.origin.x, this.origin.y, this.origin.z, 0f, 0f, this.type));
+            packets.add(nms.spawnPacket(piece.id, this.origin.x, this.origin.y, this.origin.z, 0f, 0f, this.type));
             packets.add(nms.dataPacket(piece.id, withPose(piece, false)));
         }
         this.catcherId = nms.nextEntityId();
         Vector3d eye = eye();
         this.catcherAt.set(eye);
-        packets.add(nms.spawnPacket(this.catcherId, UUID.randomUUID(), eye.x, eye.y - CATCHER_SIZE / 2, eye.z, 0f, 0f, this.catcherType));
+        packets.add(nms.spawnPacket(this.catcherId, eye.x, eye.y - CATCHER_SIZE / 2, eye.z, 0f, 0f, this.catcherType));
         packets.add(nms.dataPacket(this.catcherId, this.catcherValues));
         nms.send(player, nms.bundle(packets));
         this.shown = 1;

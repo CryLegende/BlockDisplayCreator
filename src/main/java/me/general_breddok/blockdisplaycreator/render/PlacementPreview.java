@@ -17,6 +17,7 @@ import me.general_breddok.blockdisplaycreator.file.config.value.LongConfigValue;
 import me.general_breddok.blockdisplaycreator.permission.DefaultPermissions;
 import me.general_breddok.blockdisplaycreator.rotation.BlockRotation;
 import me.general_breddok.blockdisplaycreator.rotation.EntityRotation;
+import me.general_breddok.blockdisplaycreator.util.Costs;
 import me.general_breddok.blockdisplaycreator.world.WorldSelection;
 import me.general_breddok.blockdisplaycreator.world.guard.WGRegionAccessChecker;
 import me.general_breddok.blockdisplaycreator.world.guard.WGRegionFlags;
@@ -86,7 +87,6 @@ import java.util.logging.Level;
  */
 final class PlacementPreview implements Listener {
 
-    private static final int OPTIONS_PERIOD = 20;
     /**
      * Ticks a held item is taken to stay the same custom block while the slot, the material and the amount do not
      * change: the item's data is read again after that.
@@ -159,7 +159,10 @@ final class PlacementPreview implements Listener {
     private int tick;
     private boolean reported;
 
-    private int optionsAt = Integer.MIN_VALUE / 2;
+    /**
+     * Whether config.yml may have been read again since its options were taken.
+     */
+    private boolean optionsChanged = true;
     private boolean enabled = true;
     private int color = 0xFFFFFF;
     private int refusedColor = 0xFF4040;
@@ -267,10 +270,13 @@ final class PlacementPreview implements Listener {
     // ---------- Options ----------
 
     private void refresh() {
-        if (this.tick - this.optionsAt < OPTIONS_PERIOD && this.tick >= this.optionsAt) {
+        if (!this.optionsChanged) {
             return;
         }
-        this.optionsAt = this.tick;
+        this.optionsChanged = false;
+        int colorBefore = this.color;
+        int refusedBefore = this.refusedColor;
+        int glideBefore = this.glide;
         this.enabled = Booleans.of(this.plugin.getYamlConfiguration().get("placement-preview.enabled"), true);
         this.color = color("placement-preview.color", 0xFFFFFF);
         this.refusedColor = color("placement-preview.refused-color", 0xFF4040);
@@ -282,6 +288,10 @@ final class PlacementPreview implements Listener {
         }
         Object prefix = this.plugin.getYamlConfiguration().get("placement-preview.bedrock-prefix");
         this.bedrockPrefix = prefix == null ? "." : String.valueOf(prefix);
+        if (this.color != colorBefore || this.refusedColor != refusedBefore || this.glide != glideBefore) {
+            // those shown were given the ones of before
+            clear();
+        }
     }
 
     private int color(String path, int fallback) {
@@ -332,12 +342,14 @@ final class PlacementPreview implements Listener {
     }
 
     void tick() {
+        long costs = Costs.begin();
         long start = System.nanoTime();
         try {
             work();
         } finally {
             this.statNanos += System.nanoTime() - start;
             this.statTicks++;
+            Costs.end(Costs.Part.PREVIEWS, costs);
         }
     }
 
@@ -720,9 +732,13 @@ final class PlacementPreview implements Listener {
             hide(player, hand);
             return;
         }
-        DisplayModel model = this.renderer.previewModel(hand.name, block.getWorld(), block.getX() >> 4, block.getZ() >> 4);
+        DisplayModel model = this.renderer.previewModel(hand.name);
         if (model == null) {
             hide(player, hand);
+            if (this.renderer.isReading(hand.name)) {
+                // there in a tick or two: looked at again until then
+                hand.aimedAt = Integer.MIN_VALUE / 2;
+            }
             return;
         }
         boolean refused = hand.blockRefused;
@@ -892,15 +908,12 @@ final class PlacementPreview implements Listener {
     }
 
     /**
-     * Models were read again from their files: the previews are created again with them.
+     * The files were read again: what each hand holds is looked up afresh. A preview shown stays until then, and changes in one frame when
+     * its model does.
      */
     void reloaded() {
-        for (Map.Entry<UUID, Hand> entry : this.hands.entrySet()) {
-            Player player = Bukkit.getPlayer(entry.getKey());
-            Hand hand = entry.getValue();
-            if (player != null) {
-                hide(player, hand);
-            }
+        this.optionsChanged = true;
+        for (Hand hand : this.hands.values()) {
             // the file may be another one
             hand.definition = null;
             hand.readAt = Integer.MIN_VALUE / 2;

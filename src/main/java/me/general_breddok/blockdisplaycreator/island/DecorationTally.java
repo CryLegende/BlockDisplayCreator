@@ -3,6 +3,7 @@ package me.general_breddok.blockdisplaycreator.island;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -49,6 +50,17 @@ public final class DecorationTally {
             }
         });
         return kept.isEmpty() ? EMPTY : new DecorationTally(Collections.unmodifiableMap(kept), true);
+    }
+
+    /**
+     * A tally of the names given, one for each block.
+     */
+    public static DecorationTally of(Collection<String> names) {
+        Map<String, Integer> counts = new HashMap<>();
+        for (String name : names) {
+            counts.merge(name, 1, Integer::sum);
+        }
+        return of(counts);
     }
 
     public boolean isKnown() {

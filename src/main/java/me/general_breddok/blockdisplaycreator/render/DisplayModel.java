@@ -6,35 +6,35 @@ import me.general_breddok.blockdisplaycreator.entity.GroupSummoner;
 import me.general_breddok.blockdisplaycreator.entity.display.TranslationVectorAdjustable;
 import me.general_breddok.blockdisplaycreator.rotation.DirectedVector;
 import org.bukkit.Location;
-import org.bukkit.World;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.BlockDisplay;
 import org.bukkit.entity.Display;
 import org.bukkit.entity.Entity;
-import org.bukkit.entity.Interaction;
 import org.bukkit.entity.ItemDisplay;
 import org.bukkit.util.Transformation;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * What the clients need to draw a custom block, read once from its file: the display entities its summon commands
- * create, each with its type and synced data exactly as the server would send them.
+ * create, each with its type and synced data exactly as the server would send them. Read by {@link ModelReader}, off the
+ * server thread; it does not change after that.
  */
 final class DisplayModel {
-
-    /**
-     * How far above the build limit the model is summoned for the time of the reading, out of everyone's sight.
-     */
-    private static final int READING_HEIGHT = 1000;
 
     final String name;
     final short sidesCount;
     final float translationYaw;
     final float translationPitch;
     final String hitboxSignature;
+    /**
+     * How many collisions its file gives a block.
+     */
+    final int collisions;
     /**
      * Whether its file gives it a click box. One without is picked by what it draws when an operator moves it.
      */
@@ -189,6 +189,19 @@ final class DisplayModel {
     final float rootReach;
 
     /**
+     * The pitches its entities are summoned with, each once: how those of a placed block are tipped follows from them.
+     */
+    final float[] pitches;
+    /**
+     * What its blocks that stand upright at the size of its file are sent, nearly all of them. Null until {@link #settle}.
+     */
+    private volatile Stance standing;
+    /**
+     * The same for the others (on a wall, moved or sized by an operator), for as long as a block stands so.
+     */
+    private final Map<Stance.Way, WeakReference<Stance>> stances = new ConcurrentHashMap<>();
+
+    /**
      * How many blocks further than its {@code distance} a player has to go before a loop stops playing for him: one
      * walking along the edge does not see it start and stop over and over.
      */
@@ -252,12 +265,14 @@ final class DisplayModel {
         this.visibleIf = visibleIf;
         this.sidesCount = definition.getSidesCount();
         this.hitboxSignature = BDCCustomBlockService.hitboxSignature(definition);
+        this.collisions = BDCCustomBlockService.expectedCollisions(definition);
         this.clickable = definition.getConfiguredInteractions().stream().anyMatch(interaction -> !BDCCustomBlockService.isUseless(interaction));
         this.elements = elements;
         this.animations = animations;
         this.loops = animations.stream().anyMatch(animation -> animation.trigger == DisplayAnimation.Trigger.LOOP);
         this.looped = looped(animations, elements.size());
         this.sinks = elements.stream().anyMatch(element -> element.sink() > 0);
+        this.pitches = pitches(elements);
 
         GroupSummoner<Display> summoner = definition.getDisplaySummoner();
         DirectedVector translation = summoner instanceof TranslationVectorAdjustable adjustable ? adjustable.getTranslation() : null;
@@ -278,12 +293,14 @@ final class DisplayModel {
         this.translationYaw = model.translationYaw;
         this.translationPitch = model.translationPitch;
         this.hitboxSignature = model.hitboxSignature;
+        this.collisions = model.collisions;
         this.clickable = model.clickable;
         this.elements = model.elements;
         this.animations = List.copyOf(animations);
         this.loops = model.loops;
         this.looped = looped(this.animations, model.elements.size());
         this.sinks = model.sinks;
+        this.pitches = model.pitches;
         this.viewDistance = model.viewDistance;
         this.viewAbove = model.viewAbove;
         this.viewBelow = model.viewBelow;
@@ -317,6 +334,69 @@ final class DisplayModel {
         this.rootedLoops = model.rootedLoops;
         this.idleLoops = model.idleLoops;
         this.idled = model.idled;
+    }
+
+    private static float[] pitches(List<Element> elements) {
+        List<Float> pitches = elements.stream().map(Element::pitch).distinct().toList();
+        float[] out = new float[pitches.size()];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = pitches.get(i);
+        }
+        return out;
+    }
+
+    /**
+     * Works out, where it is read, what the server thread would otherwise work out for the first player who sees it: what a block
+     * that stands upright is sent, and the box of what it draws. A block is then drawn once as a player would see it, for nobody: what
+     * cannot be sent is told now rather than in a tick, and that tick finds all it runs loaded and compiled.
+     *
+     * @param world any
+     */
+    DisplayModel settle(NmsBridge nms, org.bukkit.World world) {
+        PlacedDisplay trial = new PlacedDisplay(world, 0, 0, 0, this.name,
+                new me.general_breddok.blockdisplaycreator.custom.block.BDCCustomBlockRotation(org.bukkit.block.BlockFace.UP, 0));
+        trial.model = this;
+        this.standing = Stance.of(trial, nms);
+        boundsRadius();
+        trial.rehearse(this, nms);
+        return this;
+    }
+
+    /**
+     * What the blocks that stand a way are sent, null when it is not worked out: a block then works out what it needs of it.
+     */
+    @org.jetbrains.annotations.Nullable
+    Stance stance(Stance.Way way) {
+        Stance plain = this.standing;
+        if (plain != null && plain.way.equals(way)) {
+            return plain;
+        }
+        WeakReference<Stance> other = this.stances.get(way);
+        return other == null ? null : other.get();
+    }
+
+    /**
+     * What the blocks that stand as this one are sent, worked out when it is not: off the server thread.
+     *
+     * @param like a block of the model, that no other thread changes meanwhile
+     */
+    Stance stance(PlacedDisplay like, NmsBridge nms) {
+        Stance.Way way = like.way();
+        Stance stance = stance(way);
+        if (stance == null) {
+            stance = Stance.of(like, nms);
+            // those no block stands in any more
+            this.stances.values().removeIf(kept -> kept.get() == null);
+            this.stances.put(way, new WeakReference<>(stance));
+        }
+        return stance;
+    }
+
+    /**
+     * Whether a frame sends a part nothing (see {@link #deltas}).
+     */
+    static boolean isHeld(byte mask) {
+        return mask == HELD || mask == HELD_UNEVEN;
     }
 
     // ---------- What a player with reduced effects is not sent ----------
@@ -797,58 +877,25 @@ final class DisplayModel {
     }
 
     /**
-     * Reads the model of a custom block by summoning it for an instant, far above the given chunk, which must be
-     * loaded with its entities.
+     * Reads the model of a custom block from what its summon commands create. Nothing of it is bound to a thread.
      *
+     * @param elements     the display entities they create, in their order: those of a root after it
+     * @param roots        how many commands there are, each creating one
+     * @param displayType  gives the entity type of a block display
      * @param animations   the {@code animations} section of its file, or null
+     * @param spinSection  the {@code spin} section of its file, or null
      * @param viewDistance how far players are sent it, in blocks, 0 for the world's distance
      * @param viewAbove    how many blocks above it players are sent it, -1 for the view distance
      * @param viewBelow    how many blocks below it players are sent it, -1 for the view distance
      * @param visibleIf    the conditions a player must meet to be sent it, empty for none
      * @param problems     receives what could not be read of its animations
-     * @return the model, without any element when the summon commands of the block create nothing
      */
-    static DisplayModel read(NmsBridge nms, AbstractCustomBlock definition, List<String[]> summonTexts, World world, int chunkX, int chunkZ,
-                             ConfigurationSection animations, ConfigurationSection lookAt, ConfigurationSection rootMotion, int viewDistance,
-                             int viewAbove, int viewBelow, List<Condition> visibleIf, List<String> problems) {
-        return read(nms, definition, summonTexts, world, chunkX, chunkZ, animations, lookAt, rootMotion, null, viewDistance, viewAbove, viewBelow,
-                visibleIf, problems);
-    }
-
-    /**
-     * @param spinSection the {@code spin} section of its file, or null
-     */
-    static DisplayModel read(NmsBridge nms, AbstractCustomBlock definition, List<String[]> summonTexts, World world, int chunkX, int chunkZ,
+    static DisplayModel read(NmsBridge nms, AbstractCustomBlock definition, List<Element> elements, int roots, java.util.function.Supplier<Object> displayType,
                              ConfigurationSection animations, ConfigurationSection lookAt, ConfigurationSection rootMotion,
                              ConfigurationSection spinSection, int viewDistance,
                              int viewAbove, int viewBelow, List<Condition> visibleIf, List<String> problems) {
-        Location location = new Location(world, (chunkX << 4) + 8.5, world.getMaxHeight() + READING_HEIGHT, (chunkZ << 4) + 8.5);
-        List<Element> elements = new ArrayList<>();
-
-        Interaction sender = world.spawn(location, Interaction.class);
-        List<Display> displays;
-        try {
-            // its summon commands run now, to their end, even from inside another command (a placement, a reload)
-            displays = nms.outsideCommand(() -> summonTexts == null ? definition.spawnDisplay(location, sender, display -> true)
-                    : summon(definition, summonTexts, location, sender));
-        } finally {
-            sender.remove();
-        }
-
-        try {
-            // a model made of several summon commands has several roots, created in the order of the commands
-            displays.stream()
-                    .filter(display -> display.getVehicle() == null)
-                    .sorted(Comparator.comparingInt(Entity::getEntityId))
-                    .forEach(root -> collect(nms, root, elements));
-        } finally {
-            for (Display display : displays) {
-                display.getPassengers().forEach(Entity::remove);
-                display.remove();
-            }
-        }
         // the root of a summon command is an empty block that carries the others
-        long parts = elements.size() - (summonTexts == null ? 1 : summonTexts.size());
+        long parts = elements.size() - roots;
         long drawn = elements.stream().filter(Element::drawn).count();
         if (drawn * 2 < parts) {
             problems.add("only " + drawn + " of its " + parts + " parts draw something: this version of Minecraft no longer reads its spawn-command as it is written");
@@ -901,7 +948,7 @@ final class DisplayModel {
                         problems.add("root-motion.exclude: " + e.getMessage() + "; every part moves with the model");
                     }
                 }
-                carrierType = carrierType(nms, location);
+                carrierType = displayType.get();
             }
         } else if (rootMotion != null) {
             problems.add("root-motion has no use: no frame of its animations has a root");
@@ -929,18 +976,6 @@ final class DisplayModel {
             // the block is still shown, its parts do not turn
             problems.add("spin: " + (e instanceof IllegalArgumentException ? e.getMessage() : e.toString()));
             return null;
-        }
-    }
-
-    /**
-     * The entity type of an empty block display, read from one summoned for an instant.
-     */
-    private static Object carrierType(NmsBridge nms, Location location) {
-        BlockDisplay display = location.getWorld().spawn(location, BlockDisplay.class, entity -> entity.setPersistent(false));
-        try {
-            return nms.type(nms.handle(display));
-        } finally {
-            display.remove();
         }
     }
 
@@ -1415,31 +1450,6 @@ final class DisplayModel {
     }
 
     /**
-     * Summons a model from the text of its commands, as its summoner does, without building that text again.
-     */
-    private static List<Display> summon(AbstractCustomBlock definition, List<String[]> summonTexts, Location location, Interaction sender) {
-        World world = location.getWorld();
-        String at = " " + location.getX() + " " + location.getY() + " " + location.getZ() + " ";
-        me.general_breddok.blockdisplaycreator.util.TemporaryPermissions.with(me.general_breddok.blockdisplaycreator.BlockDisplayCreator.getInstance(), sender,
-                List.of(me.general_breddok.blockdisplaycreator.permission.DefaultPermissions.Vanilla.Command.SUMMON),
-                () -> me.general_breddok.blockdisplaycreator.util.SilentCommands.run(world, () -> {
-                    for (String[] text : summonTexts) {
-                        org.bukkit.Bukkit.dispatchCommand(sender, text[0] + at + text[1]);
-                    }
-                }));
-        DirectedVector translation = definition.getDisplaySummoner() instanceof TranslationVectorAdjustable adjustable ? adjustable.getTranslation() : null;
-        List<Display> displays = new ArrayList<>();
-        for (Entity entity : world.getNearbyEntities(location, 0.01, 0.01, 0.01, entity -> entity instanceof Display)) {
-            Display display = (Display) entity;
-            if (translation != null) {
-                display.setTransformation(new me.general_breddok.blockdisplaycreator.world.TransformationBuilder(display).addTranslation(translation.clone()).build());
-            }
-            displays.add(display);
-        }
-        return displays;
-    }
-
-    /**
      * Items whose model is not a flat sprite although they are neither a block nor a solid one.
      */
     private static final java.util.Set<org.bukkit.Material> SOLID_ITEMS = java.util.EnumSet.of(
@@ -1487,7 +1497,10 @@ final class DisplayModel {
         return true;
     }
 
-    private static void collect(NmsBridge nms, Display display, List<Element> elements) {
+    /**
+     * The elements of a display entity, itself then those seated on it.
+     */
+    static void collect(NmsBridge nms, Display display, List<Element> elements) {
         if (display instanceof ItemDisplay item) {
             SharedHeads.share(item);
         }

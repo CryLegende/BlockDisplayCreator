@@ -5,6 +5,8 @@ import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
@@ -117,13 +119,13 @@ record Condition(String left, Op op, String right) {
         if (this.op == null) {
             return false;
         }
-        String a = resolve.apply(this.left);
-        String b = resolve.apply(this.right);
-        BigDecimal numberA = number(a);
-        BigDecimal numberB = number(b);
+        Side a = Side.of(resolve.apply(this.left));
+        Side b = Side.of(resolve.apply(this.right));
+        BigDecimal numberA = a.number();
+        BigDecimal numberB = b.number();
         boolean numeric = numberA != null && numberB != null;
-        String textA = normalize(a);
-        String textB = normalize(b);
+        String textA = a.text();
+        String textB = b.text();
         return switch (this.op) {
             case EQ -> numeric ? numberA.compareTo(numberB) == 0 : textA.equals(textB);
             case NE -> numeric ? numberA.compareTo(numberB) != 0 : !textA.equals(textB);
@@ -134,6 +136,32 @@ record Condition(String left, Op op, String right) {
             case CONTAINS -> textA.contains(textB);
             case NOT_CONTAINS -> !textA.contains(textB);
         };
+    }
+
+    /**
+     * What a side reads as, once its placeholders are resolved: the number it expresses, or null, and its comparable text. The
+     * conditions around each player are checked every second and nearly always give the same few texts: each is read once.
+     */
+    private record Side(BigDecimal number, String text) {
+
+        /**
+         * How many texts are kept: past that, they are forgotten and read again as they come.
+         */
+        private static final int KEPT = 1024;
+        private static final Map<String, Side> READ = new ConcurrentHashMap<>();
+
+        static Side of(String resolved) {
+            String key = resolved == null ? "" : resolved;
+            Side side = READ.get(key);
+            if (side == null) {
+                side = new Side(Condition.number(key), normalize(key));
+                if (READ.size() >= KEPT) {
+                    READ.clear();
+                }
+                READ.put(key, side);
+            }
+            return side;
+        }
     }
 
     static String stripColors(String text) {

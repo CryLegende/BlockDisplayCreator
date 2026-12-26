@@ -2,6 +2,7 @@ package me.general_breddok.blockdisplaycreator.island;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -26,6 +27,15 @@ class DecorationTallyTest {
         assertTrue(tally.isEmpty());
         assertTrue(tally.isKnown());
         assertSame(DecorationTally.EMPTY, tally);
+    }
+
+    @Test
+    void countsTheNamesOfTheBlocksOfAChunk() {
+        DecorationTally tally = DecorationTally.of(List.of("Frog_guitar", "ADMIN_Moulin", "Frog_guitar"));
+        assertEquals(2, tally.count("Frog_guitar"));
+        assertEquals(3, tally.all());
+        assertEquals(DecorationTally.of(Map.of("Frog_guitar", 2, "ADMIN_Moulin", 1)), tally);
+        assertSame(DecorationTally.EMPTY, DecorationTally.of(List.of()));
     }
 
     @Test

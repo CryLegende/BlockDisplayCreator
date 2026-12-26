@@ -8,26 +8,42 @@ import com.jeff_media.customblockdata.CustomBlockData;
 import me.general_breddok.blockdisplaycreator.custom.block.AbstractCustomBlock;
 import me.general_breddok.blockdisplaycreator.custom.block.BDCCustomBlockService;
 import java.util.concurrent.atomic.AtomicInteger;
+import me.general_breddok.blockdisplaycreator.custom.block.ChunkData;
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockKey;
+import me.general_breddok.blockdisplaycreator.custom.block.HoverNames;
+import me.general_breddok.blockdisplaycreator.custom.block.StoredBlock;
+import me.general_breddok.blockdisplaycreator.data.manager.PersistentDataTypes;
+import me.general_breddok.blockdisplaycreator.util.Costs;
 import org.bukkit.Bukkit;
+import org.bukkit.Chunk;
 import org.bukkit.Location;
+import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.BlockDisplay;
 import org.bukkit.entity.Display;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.Interaction;
 import org.bukkit.entity.TextDisplay;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.world.EntitiesLoadEvent;
+import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.scheduler.BukkitRunnable;
 
 import java.lang.reflect.Method;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
@@ -54,51 +70,94 @@ public class DisplayRepairListener implements Listener {
     }
 
     /**
-     * Repairs the custom blocks whose entities were loaded before this listener existed.
+     * Looks at the entities loaded before this listener existed or before the files of the custom blocks were read: those of one chunk
+     * a tick.
      */
     public void repairLoaded() {
+        Deque<Chunk> loaded = new ArrayDeque<>();
         for (World world : Bukkit.getWorlds()) {
-            repairAll(world.getEntitiesByClass(Display.class));
-            sweepStray(world.getEntitiesByClass(Display.class));
-            sweepStrayClickBoxes(world.getEntitiesByClass(org.bukkit.entity.Interaction.class));
-            nameClickBoxes(world.getEntitiesByClass(org.bukkit.entity.Interaction.class));
+            Collections.addAll(loaded, world.getLoadedChunks());
         }
         this.started = true;
+        new BukkitRunnable() {
+            @Override
+            public void run() {
+                long costs = Costs.begin();
+                try {
+                    // most chunks hold no entity: as many of those as it takes to come to one that does
+                    for (int empty = 0; empty < EMPTY_CHUNKS_A_TICK && !loaded.isEmpty(); empty++) {
+                        Chunk chunk = loaded.poll();
+                        Entity[] entities = chunk.isLoaded() && chunk.isEntitiesLoaded() ? chunk.getEntities() : new Entity[0];
+                        if (entities.length > 0) {
+                            check(chunk, List.of(entities));
+                            break;
+                        }
+                    }
+                } finally {
+                    Costs.end(Costs.Part.CLICK_BOXES, costs);
+                }
+                if (loaded.isEmpty()) {
+                    cancel();
+                }
+            }
+        }.runTaskTimer(this.plugin, 1L, 1L);
     }
+
+    /**
+     * How many chunks without an entity are passed by in a tick, at most.
+     */
+    private static final int EMPTY_CHUNKS_A_TICK = 200;
 
     private volatile boolean started;
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onEntitiesLoad(EntitiesLoadEvent event) {
-        repairAll(event.getEntities());
-        sweepStray(event.getEntities());
-        sweepEmptyCarriers(event.getEntities());
-        sweepStrayClickBoxes(event.getEntities());
-        nameClickBoxes(event.getEntities());
+        long costs = Costs.begin();
+        try {
+            check(event.getChunk(), event.getEntities());
+        } finally {
+            Costs.end(Costs.Part.CHUNK_LOADS, costs);
+        }
+    }
+
+    private void check(Chunk chunk, List<Entity> entities) {
+        List<Entity> displays = null;
+        List<Interaction> interactions = null;
+        for (Entity entity : entities) {
+            if (entity instanceof Display) {
+                displays = displays == null ? new ArrayList<>() : displays;
+                displays.add(entity);
+            } else if (entity instanceof Interaction interaction) {
+                interactions = interactions == null ? new ArrayList<>() : interactions;
+                interactions.add(interaction);
+            }
+        }
+        if (displays != null) {
+            repairAll(displays);
+            sweepStray(chunk, displays);
+        }
+        if (interactions != null) {
+            sweepEmptyCarriers(interactions);
+            sweepStrayClickBoxes(chunk, interactions);
+            for (Interaction interaction : interactions) {
+                nameClickBox(interaction);
+            }
+        }
     }
 
     private final AtomicInteger named = new AtomicInteger();
 
     /**
-     * Gives every click box that loads the hover name its file now has (none, when it no longer has one): the game
+     * Gives a click box that loads the hover name its file now has (none, when it no longer has one): the game
      * shows the custom name of the entity under a player's crosshair, so a placed block shows its name when it is
      * aimed at. Blocks placed before the key existed, or while the file said something else, take it here.
      */
-    private void nameClickBoxes(Iterable<? extends Entity> entities) {
-        for (Entity entity : entities) {
-            nameClickBox(entity, null);
-        }
-    }
-
-    private void nameClickBox(Entity entity, String blockName) {
-        if (!(entity instanceof org.bukkit.entity.Interaction box) || !box.isValid()) {
+    private void nameClickBox(Interaction box) {
+        if (!box.isValid()) {
             return;
         }
         try {
-            if (blockName != null && !blockName.equals(CustomBlockKey.holder(box).getName())) {
-                return;
-            }
-            if (me.general_breddok.blockdisplaycreator.custom.block.HoverNames.applyToClickBox(box) && this.named.getAndIncrement() == 0) {
+            if (HoverNames.applyToClickBox(box) && this.named.getAndIncrement() == 0) {
                 // one line for a whole batch of chunks rather than one per block
                 Bukkit.getScheduler().runTaskLater(this.plugin, () -> this.plugin.getLogger().info(
                         "Updated the hover name of " + this.named.getAndSet(0) + " click box(es) from their files"), 200L);
@@ -109,24 +168,31 @@ public class DisplayRepairListener implements Listener {
     }
 
     /**
-     * The files were read again: forgets the hover names read and gives the click boxes of the loaded chunks the ones
-     * the files have now, those of one block when a name is given.
+     * The files were read again: gives the click boxes of the loaded chunks the hover name they now have.
+     *
+     * @param renamed the custom blocks whose file gives them another than before
      */
-    public void nameLoadedClickBoxes(@org.jetbrains.annotations.Nullable String blockName) {
-        if (blockName == null) {
-            me.general_breddok.blockdisplaycreator.custom.block.HoverNames.invalidate();
-        } else {
-            me.general_breddok.blockdisplaycreator.custom.block.HoverNames.invalidate(blockName);
-        }
-        if (!this.started) {
-            // the plugin is starting: repairLoaded names what is loaded once the worlds are ticking
+    public void nameLoadedClickBoxes(Set<String> renamed) {
+        if (renamed.isEmpty() || !this.started) {
+            // while the plugin starts, repairLoaded names what is loaded once the worlds are ticking
             return;
         }
-        for (World world : Bukkit.getWorlds()) {
-            for (org.bukkit.entity.Interaction box : world.getEntitiesByClass(org.bukkit.entity.Interaction.class)) {
-                nameClickBox(box, blockName);
+        me.general_breddok.blockdisplaycreator.island.IslandDecorations decorations = this.plugin.getIslandDecorations();
+        decorations.forEachChunk((world, chunkX, chunkZ, blocks) -> {
+            if (!decorations.holdsOneOf(world, chunkX, chunkZ, renamed) || !world.isChunkLoaded(chunkX, chunkZ)) {
+                return;
             }
-        }
+            for (StoredBlock block : ChunkData.read(world.getChunkAt(chunkX, chunkZ).getPersistentDataContainer(), chunkX, chunkZ, world.getMinHeight(), world.getMaxHeight(), (at, e) -> {
+            })) {
+                if (block.name() != null && renamed.contains(block.name())) {
+                    for (UUID uuid : block.interactions()) {
+                        if (Bukkit.getEntity(uuid) instanceof Interaction box) {
+                            nameClickBox(box);
+                        }
+                    }
+                }
+            }
+        });
     }
 
     private final AtomicInteger clickBoxes = new AtomicInteger();
@@ -139,11 +205,19 @@ public class DisplayRepairListener implements Listener {
      * hitbox was summoned again when it was read kept listing its old boxes, and gained one more box at every read.
      * A block that lists no click box at all (placed by an old version) keeps its boxes.
      */
-    private void sweepStrayClickBoxes(Iterable<? extends Entity> entities) {
+    private void sweepStrayClickBoxes(Chunk chunk, List<Interaction> entities) {
         List<Entity> stray = null;
-        for (Entity entity : entities) {
-            if (!(entity instanceof org.bukkit.entity.Interaction) || !entity.isValid() || !entity.getPassengers().isEmpty()
+        Set<String> listedHere = null;
+        for (Interaction entity : entities) {
+            if (!entity.isValid() || !entity.getPassengers().isEmpty()
                     || !entity.getPersistentDataContainer().has(CustomBlockKey.INTERACTION_IDENTIFIER, PersistentDataType.STRING)) {
+                continue;
+            }
+            if (listedHere == null) {
+                listedHere = listed(chunk.getPersistentDataContainer(), CustomBlockKey.INTERACTION_UUID);
+            }
+            if (listedHere.contains(entity.getUniqueId().toString())) {
+                // a block of the chunk lists it, as for nearly all: where it was placed need not be read, which takes a hundred times as long
                 continue;
             }
             Location at = CustomBlockKey.holder(entity).getLocation();
@@ -194,6 +268,17 @@ public class DisplayRepairListener implements Listener {
         });
     }
 
+    /**
+     * The entities the custom blocks of a chunk list, as text, by its data.
+     *
+     * @param kind the key they are listed under: their click boxes, their display entities
+     */
+    public static Set<String> listed(PersistentDataContainer chunk, NamespacedKey kind) {
+        Set<String> entities = new HashSet<>();
+        ChunkData.forEach(chunk, kind, (key, uuids) -> Collections.addAll(entities, uuids.split(",")));
+        return entities;
+    }
+
     private final AtomicInteger carriers = new AtomicInteger();
 
     /**
@@ -201,9 +286,9 @@ public class DisplayRepairListener implements Listener {
      * left one behind each time a collision's shulker was refused (SuperiorSkyblock2 stops every spawn on an island
      * nobody is active on). It can be neither seen, clicked nor hit, and nothing else summons such an interaction.
      */
-    private void sweepEmptyCarriers(Iterable<? extends Entity> entities) {
-        for (Entity entity : entities) {
-            if (entity instanceof org.bukkit.entity.Interaction interaction && interaction.isValid()
+    private void sweepEmptyCarriers(List<Interaction> entities) {
+        for (Interaction interaction : entities) {
+            if (interaction.isValid()
                     && interaction.getInteractionWidth() == 0f && interaction.getInteractionHeight() == 0f
                     && interaction.getPassengers().isEmpty() && !interaction.isInsideVehicle()
                     && interaction.getScoreboardTags().isEmpty() && interaction.getPersistentDataContainer().isEmpty()) {
@@ -223,50 +308,83 @@ public class DisplayRepairListener implements Listener {
      * (or placed since), its entities are not listed in its data any more, so any real display still carrying its
      * name and position is a leftover (an old placement, a partial conversion, a block broken without them). It
      * would show the model a second time, and stay on screen once the block is broken.
+     * <p>
+     * Where an entity says it was placed takes a hundred times as long to read as the rest: it is on another thread, and only for those
+     * no block of the chunk lists.
      */
-    private void sweepStray(Iterable<? extends Entity> entities) {
+    private void sweepStray(Chunk chunk, List<Entity> entities) {
         me.general_breddok.blockdisplaycreator.render.DisplayRenderer renderer = this.plugin.getDisplayRenderer();
         if (renderer == null || !renderer.isActive()) {
             return;
         }
-        List<Entity> stray = null;
+        Map<Entity, byte[]> unlisted = new LinkedHashMap<>();
+        Set<String> listedHere = null;
         for (Entity entity : entities) {
-            if (!(entity instanceof Display) || !entity.getPersistentDataContainer().has(CustomBlockKey.NAME, PersistentDataType.STRING)) {
+            PersistentDataContainer held = entity.getPersistentDataContainer();
+            if (!(entity instanceof Display) || !held.has(CustomBlockKey.NAME, PersistentDataType.STRING)) {
                 continue;
             }
-            Location at = CustomBlockKey.holder(entity).getLocation();
-            if (at == null || at.getWorld() == null || !at.getWorld().isChunkLoaded(at.getBlockX() >> 4, at.getBlockZ() >> 4)) {
-                continue;
+            if (listedHere == null) {
+                listedHere = listed(chunk.getPersistentDataContainer(), CustomBlockKey.DISPLAY_UUID);
             }
-            CustomBlockData data = new CustomBlockData(at.getBlock(), this.plugin);
-            java.util.UUID[] listed = data.get(CustomBlockKey.DISPLAY_UUID, me.general_breddok.blockdisplaycreator.data.manager.PersistentDataTypes.UUID_ARRAY);
-            boolean real = data.has(CustomBlockKey.NAME) && (data.has(CustomBlockKey.DISPLAY_SPAWN_COMMAND) || (listed != null && listed.length > 0));
-            if (!real) {
-                if (stray == null) {
-                    stray = new java.util.ArrayList<>();
-                }
-                stray.add(entity);
+            byte[] place = listedHere.contains(entity.getUniqueId().toString()) ? null : held.get(CustomBlockKey.LOCATION, PersistentDataType.BYTE_ARRAY);
+            if (place != null) {
+                unlisted.put(entity, place);
             }
         }
-        if (stray == null) {
+        if (unlisted.isEmpty()) {
             return;
         }
-        List<Entity> found = stray;
-        // entities are still being added to the world while a chunk loads: they go with the next tick
-        Bukkit.getScheduler().runTask(this.plugin, () -> {
-            for (Entity entity : found) {
-                if (entity.isValid()) {
-                    BDCCustomBlockService.removeWithPassengers(entity);
-                    if (this.swept.getAndIncrement() == 0) {
-                        Bukkit.getScheduler().runTaskLater(this.plugin, () -> this.plugin.getLogger().info(
-                                "Removed " + this.swept.getAndSet(0) + " display(s) left by custom blocks shown through packets"), 200L);
-                    }
+        World world = chunk.getWorld();
+        int chunkX = chunk.getX();
+        int chunkZ = chunk.getZ();
+        PersistentDataContainer copy = ChunkData.copy(chunk.getPersistentDataContainer());
+        Bukkit.getScheduler().runTaskAsynchronously(this.plugin, () -> {
+            // the blocks of the chunk with display entities of their own
+            Set<Location> real = new HashSet<>();
+            for (StoredBlock block : ChunkData.read(copy, chunkX, chunkZ, world.getMinHeight(), world.getMaxHeight(), (at, e) -> {
+            })) {
+                if (block.name() != null && hasDisplays(block.ownCommands(), block.displays())) {
+                    real.add(new Location(world, block.x(), block.y(), block.z()));
                 }
+            }
+            Map<Entity, Location> doubtful = new LinkedHashMap<>();
+            unlisted.forEach((entity, place) -> {
+                Location at = PersistentDataTypes.LOCATION.fromPrimitive(place, copy.getAdapterContext());
+                if (at != null && at.getWorld() != null && !real.contains(new Location(at.getWorld(), at.getBlockX(), at.getBlockY(), at.getBlockZ()))) {
+                    doubtful.put(entity, at);
+                }
+            });
+            if (!doubtful.isEmpty() && this.plugin.isEnabled()) {
+                // entities are still being added to the world while a chunk loads: they go with the next tick
+                Bukkit.getScheduler().runTask(this.plugin, () -> doubtful.forEach(this::removeStray));
             }
         });
     }
 
-    private void repairAll(Iterable<? extends Entity> entities) {
+    private static boolean hasDisplays(boolean ownCommands, java.util.UUID[] listed) {
+        return ownCommands || listed != null && listed.length > 0;
+    }
+
+    /**
+     * Removes a display entity unless the block it was placed for has some of its own.
+     */
+    private void removeStray(Entity entity, Location at) {
+        if (!entity.isValid() || !at.getWorld().isChunkLoaded(at.getBlockX() >> 4, at.getBlockZ() >> 4)) {
+            return;
+        }
+        CustomBlockData data = new CustomBlockData(at.getBlock(), this.plugin);
+        if (data.has(CustomBlockKey.NAME) && hasDisplays(data.has(CustomBlockKey.DISPLAY_SPAWN_COMMAND), data.get(CustomBlockKey.DISPLAY_UUID, PersistentDataTypes.UUID_ARRAY))) {
+            return;
+        }
+        BDCCustomBlockService.removeWithPassengers(entity);
+        if (this.swept.getAndIncrement() == 0) {
+            Bukkit.getScheduler().runTaskLater(this.plugin, () -> this.plugin.getLogger().info(
+                    "Removed " + this.swept.getAndSet(0) + " display(s) left by custom blocks shown through packets"), 200L);
+        }
+    }
+
+    private void repairAll(List<Entity> entities) {
         for (Entity entity : entities) {
             if (entity instanceof Display root && root.getVehicle() == null && !root.getPassengers().isEmpty()) {
                 try {
@@ -346,7 +464,7 @@ public class DisplayRepairListener implements Listener {
     }
 
     private String signature(String name) {
-        AbstractCustomBlock definition = this.plugin.getCustomBlockService().getStorage().getAbstractCustomBlock(name);
+        AbstractCustomBlock definition = this.plugin.getCustomBlockStorage().peek(name);
         return definition == null ? "" : BDCCustomBlockService.hitboxSignature(definition);
     }
 
@@ -359,11 +477,10 @@ public class DisplayRepairListener implements Listener {
     }
 
     /**
-     * The passengers each summon command of a custom block spawns. Read once per block name: the storage hands
-     * out a full copy of the definition at every lookup.
+     * The passengers each summon command of a custom block spawns. Read once per block name.
      */
     private List<List<LegacyDisplayNbt.Passenger>> model(String name) {
-        AbstractCustomBlock definition = this.plugin.getCustomBlockService().getStorage().getAbstractCustomBlock(name);
+        AbstractCustomBlock definition = this.plugin.getCustomBlockStorage().peek(name);
         List<List<LegacyDisplayNbt.Passenger>> model = new ArrayList<>();
         if (definition != null && definition.getDisplaySummoner() instanceof AutomaticCommandDisplaySummoner summoner
                 && summoner.getCommands() != null) {

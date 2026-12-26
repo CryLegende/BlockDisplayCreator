@@ -1,9 +1,9 @@
 package me.general_breddok.blockdisplaycreator.island;
 
-import com.jeff_media.customblockdata.CustomBlockData;
 import me.clip.placeholderapi.PlaceholderAPI;
 import me.general_breddok.blockdisplaycreator.BlockDisplayCreator;
 import me.general_breddok.blockdisplaycreator.custom.block.BDCCustomBlockConfigStorage;
+import me.general_breddok.blockdisplaycreator.custom.block.ChunkData;
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockKey;
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockStorage;
 import me.general_breddok.blockdisplaycreator.file.config.loader.CustomBlockConfigurationFile;
@@ -12,6 +12,7 @@ import me.general_breddok.blockdisplaycreator.file.config.value.StringMessagesVa
 import me.general_breddok.blockdisplaycreator.render.DisplayRenderer;
 import me.general_breddok.blockdisplaycreator.sound.Sounds;
 import me.general_breddok.blockdisplaycreator.util.ChatUtil;
+import me.general_breddok.blockdisplaycreator.util.Costs;
 import net.md_5.bungee.api.chat.BaseComponent;
 import net.md_5.bungee.api.chat.ClickEvent;
 import net.md_5.bungee.api.chat.HoverEvent;
@@ -29,7 +30,6 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.world.ChunkLoadEvent;
-import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.scheduler.BukkitTask;
 import org.jetbrains.annotations.Nullable;
 
@@ -42,7 +42,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Deque;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -86,9 +85,8 @@ public final class IslandDecorations implements Listener {
      */
     private static final int BUCKET_SHIFT = 4;
     /**
-     * Time the chunks of the start may take in one tick, and how many of them may be loading at once.
+     * How many chunks never counted may have their saved data read at once.
      */
-    private static final long READ_BUDGET_NANOS = 2_000_000L;
     private static final int READS_IN_FLIGHT = 16;
     /**
      * How many chunks may be loading at once where their saved data cannot be read without loading them.
@@ -168,10 +166,11 @@ public final class IslandDecorations implements Listener {
     }
 
     /**
-     * Forgets what was worked out from the files of the custom blocks: they have just been read again.
+     * The files of the custom blocks have just been read again: which of them count is worked out from them, off the server thread.
      */
     public void filesRead() {
         this.counted = Counted.NONE;
+        Bukkit.getScheduler().runTaskAsynchronously(this.plugin, this::countedNames);
     }
 
     /**
@@ -219,6 +218,44 @@ public final class IslandDecorations implements Listener {
         Set<String> names = new HashSet<>();
         this.worlds.values().forEach(buckets -> buckets.values().forEach(tallies -> tallies.values().forEach(tally -> names.addAll(tally.names()))));
         return names;
+    }
+
+    /**
+     * What is told of each chunk holding custom blocks.
+     */
+    @FunctionalInterface
+    public interface ChunkVisitor {
+
+        /**
+         * @param blocks how many custom blocks it holds, -1 when it was never counted
+         */
+        void visit(World world, int chunkX, int chunkZ, int blocks);
+    }
+
+    /**
+     * Goes through the chunks known to hold custom blocks, loaded or not, in the worlds that are loaded.
+     */
+    public void forEachChunk(ChunkVisitor visitor) {
+        this.worlds.forEach((name, buckets) -> {
+            World world = Bukkit.getWorld(name);
+            if (world == null) {
+                return;
+            }
+            buckets.values().forEach(bucket -> bucket.forEach((key, tally) -> {
+                if (!tally.isKnown() || !tally.isEmpty()) {
+                    visitor.visit(world, (int) (key >> 32), (int) key.longValue(), tally.isKnown() ? tally.all() : -1);
+                }
+            }));
+        });
+    }
+
+    /**
+     * Whether a chunk holds a custom block of one of these names, as far as it was counted.
+     */
+    public boolean holdsOneOf(World world, int chunkX, int chunkZ, Set<String> names) {
+        Map<Long, DecorationTally> bucket = bucket(world.getName(), chunkX, chunkZ, false);
+        DecorationTally tally = bucket == null ? null : bucket.get(key(chunkX, chunkZ));
+        return tally != null && !Collections.disjoint(tally.names(), names);
     }
 
     private static long key(int x, int z) {
@@ -319,32 +356,62 @@ public final class IslandDecorations implements Listener {
             set(world.getName(), chunkX, chunkZ, DecorationTally.EMPTY);
             return;
         }
-        if (chunk.getPersistentDataContainer().isEmpty()) {
-            set(world.getName(), chunkX, chunkZ, DecorationTally.EMPTY);
-            return;
-        }
-        Map<String, Integer> names = new HashMap<>();
-        for (Block block : CustomBlockData.getBlocksWithCustomData(this.plugin, chunk)) {
-            String name = new CustomBlockData(block, this.plugin).get(CustomBlockKey.NAME, PersistentDataType.STRING);
-            if (name != null) {
-                names.merge(name, 1, Integer::sum);
-            }
-        }
-        set(world.getName(), chunkX, chunkZ, DecorationTally.of(names));
+        set(world.getName(), chunkX, chunkZ, DecorationTally.of(ChunkData.names(chunk.getPersistentDataContainer())));
     }
 
+    /**
+     * What a chunk is known to hold, null when nothing is known of it.
+     */
+    @Nullable
+    public DecorationTally tally(World world, int chunkX, int chunkZ) {
+        Map<Long, DecorationTally> bucket = bucket(world.getName(), chunkX, chunkZ, false);
+        return bucket == null ? null : bucket.get(key(chunkX, chunkZ));
+    }
+
+    /**
+     * Sets what a loaded chunk holds, counted on another thread from a copy of its data, unless a block was placed or broken there since
+     * the copy.
+     *
+     * @param before what it was known to hold when its data was copied
+     * @return false when it is to be counted again
+     */
+    public boolean counted(World world, int chunkX, int chunkZ, @Nullable DecorationTally before, DecorationTally tally) {
+        if (tally.equals(before)) {
+            // as nearly always: the file of the registry said it
+            return true;
+        }
+        if (before == null && tally.isEmpty()) {
+            return true;
+        }
+        Map<Long, DecorationTally> bucket = bucket(world.getName(), chunkX, chunkZ, true);
+        long key = key(chunkX, chunkZ);
+        if (before == null ? bucket.putIfAbsent(key, tally) != null : !bucket.replace(key, before, tally)) {
+            return false;
+        }
+        this.dirty = true;
+        return true;
+    }
+
+    /**
+     * A chunk that loads is counted again. One that holds data is by the renderer, which has another thread read it anyway (see
+     * {@link #counted}), unless it never was: what changes there meanwhile would not be noticed.
+     */
     @EventHandler(priority = EventPriority.MONITOR)
     public void onChunkLoad(ChunkLoadEvent event) {
         Chunk chunk = event.getChunk();
-        if (chunk.getPersistentDataContainer().isEmpty() && bucket(chunk.getWorld().getName(), chunk.getX(), chunk.getZ(), false) == null) {
+        DecorationTally known = tally(chunk.getWorld(), chunk.getX(), chunk.getZ());
+        if (chunk.getPersistentDataContainer().isEmpty() ? known == null : this.plugin.getDisplayRenderer() != null && (known == null || known.isKnown())) {
             // most chunks: no data, nothing known there
             return;
         }
+        long costs = Costs.begin();
         try {
             recount(chunk);
         } catch (RuntimeException e) {
             this.plugin.getLogger().log(Level.WARNING, "Could not count the custom blocks of chunk " + chunk.getX() + " " + chunk.getZ()
                     + " in " + chunk.getWorld().getName(), e);
+        } finally {
+            Costs.end(Costs.Part.CHUNK_LOADS, costs);
         }
     }
 
@@ -644,8 +711,8 @@ public final class IslandDecorations implements Listener {
     // ---------- Start ----------
 
     /**
-     * Starts the counting: the chunks loaded now are tallied and those of the file never tallied are read, a few at a
-     * time, from the first tick on.
+     * Starts the counting: the chunks loaded now, while the server starts, are tallied, the others will be as they load. Those of the
+     * file never tallied are read, a few at a time, from the first tick on.
      */
     public void start() {
         if (!this.registryRead) {
@@ -658,14 +725,17 @@ public final class IslandDecorations implements Listener {
                 }
             }, 20L, 20L);
         }
+        for (World world : Bukkit.getWorlds()) {
+            for (Chunk chunk : world.getLoadedChunks()) {
+                if (!chunk.getPersistentDataContainer().isEmpty() || holdsCustomBlocks(world.getName(), chunk.getX(), chunk.getZ())) {
+                    recount(chunk);
+                }
+            }
+        }
         Bukkit.getScheduler().runTask(this.plugin, this::beginReading);
     }
 
     private void beginReading() {
-        Deque<Chunk> loaded = new ArrayDeque<>();
-        for (World world : Bukkit.getWorlds()) {
-            Collections.addAll(loaded, world.getLoadedChunks());
-        }
         Deque<Object[]> unknown = new ArrayDeque<>();
         int[] elsewhere = {0};
         this.worlds.forEach((world, buckets) -> {
@@ -683,7 +753,7 @@ public final class IslandDecorations implements Listener {
                 }
             }));
         });
-        Reader reader = new Reader(loaded, unknown, elsewhere[0]);
+        Reader reader = new Reader(unknown, elsewhere[0]);
         this.reading = Bukkit.getScheduler().runTaskTimer(this.plugin, reader, 1L, 1L);
     }
 
@@ -758,12 +828,11 @@ public final class IslandDecorations implements Listener {
     }
 
     /**
-     * Reads, from the first tick on and within 2 ms a tick, the chunks loaded at start, then the saved data of the chunks
-     * of the file never tallied (16 at a time, on the server's input/output threads, the chunks left unloaded; loaded two
-     * at a time on a server that cannot) and tallies them; then says so in the log.
+     * Reads, from the first tick on, the saved data of the chunks of the file never tallied (16 at a time, on the server's
+     * input/output threads, the chunks left unloaded; loaded two at a time on a server that cannot) and tallies them; then says so
+     * in the log.
      */
     private final class Reader implements Runnable {
-        private final Deque<Chunk> loaded;
         private final Deque<Object[]> unknown;
         private final int elsewhere;
         private final int toRead;
@@ -782,8 +851,7 @@ public final class IslandDecorations implements Listener {
         private int ticks;
         private long readNanos = -1;
 
-        Reader(Deque<Chunk> loaded, Deque<Object[]> unknown, int elsewhere) {
-            this.loaded = loaded;
+        Reader(Deque<Object[]> unknown, int elsewhere) {
             this.unknown = unknown;
             this.elsewhere = elsewhere;
             this.toRead = unknown.size();
@@ -799,19 +867,17 @@ public final class IslandDecorations implements Listener {
 
         @Override
         public void run() {
-            this.ticks++;
-            long deadline = System.nanoTime() + READ_BUDGET_NANOS;
-            while (!this.loaded.isEmpty() && System.nanoTime() < deadline) {
-                Chunk chunk = this.loaded.poll();
-                if (chunk.isLoaded()) {
-                    try {
-                        recount(chunk);
-                    } catch (RuntimeException e) {
-                        this.failed.incrementAndGet();
-                    }
-                }
+            long costs = Costs.begin();
+            try {
+                read();
+            } finally {
+                Costs.end(Costs.Part.COUNTS, costs);
             }
-            while (this.loaded.isEmpty() && !this.unknown.isEmpty() && this.inFlight.get() < READS_IN_FLIGHT && System.nanoTime() < deadline) {
+        }
+
+        private void read() {
+            this.ticks++;
+            while (!this.unknown.isEmpty() && this.inFlight.get() < READS_IN_FLIGHT) {
                 Object[] next = this.unknown.poll();
                 String worldName = (String) next[0];
                 int chunkX = (int) next[1];
@@ -881,24 +947,24 @@ public final class IslandDecorations implements Listener {
                     }
                 });
             }
-            if (!this.loaded.isEmpty() || !this.unknown.isEmpty() || this.inFlight.get() > 0) {
+            if (!this.unknown.isEmpty() || this.inFlight.get() > 0) {
                 return;
             }
             if (this.readNanos < 0) {
                 this.readNanos = System.nanoTime() - this.begun;
             }
-            if (countedNames().isEmpty() && this.ticks < FILES_WAIT_TICKS && hasTallies()) {
+            if (IslandDecorations.this.counted == Counted.NONE && this.ticks < FILES_WAIT_TICKS && hasTallies()) {
                 // the block files are still being read: the line waits for them
                 return;
             }
-            finish();
-        }
-
-        private void finish() {
             if (IslandDecorations.this.reading != null) {
                 IslandDecorations.this.reading.cancel();
                 IslandDecorations.this.reading = null;
             }
+            Bukkit.getScheduler().runTaskAsynchronously(IslandDecorations.this.plugin, this::tell);
+        }
+
+        private void tell() {
             Set<String> names = countedNames();
             int chunks = 0;
             int decorations = 0;

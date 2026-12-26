@@ -45,6 +45,8 @@ import me.general_breddok.blockdisplaycreator.service.CustomBlockServiceManager;
 import me.general_breddok.blockdisplaycreator.service.ServiceManager;
 import me.general_breddok.blockdisplaycreator.sound.SimplePlayableSound;
 import me.general_breddok.blockdisplaycreator.util.ChatUtil;
+import me.general_breddok.blockdisplaycreator.util.Costs;
+import me.general_breddok.blockdisplaycreator.util.Rehearsal;
 import me.general_breddok.blockdisplaycreator.version.VersionManager;
 import me.general_breddok.blockdisplaycreator.listener.world.DisplayRepairListener;
 import org.bukkit.configuration.file.FileConfiguration;
@@ -232,8 +234,11 @@ public final class BlockDisplayCreator extends JavaPlugin {
         this.islandDecorations = new me.general_breddok.blockdisplaycreator.island.IslandDecorations(this);
         this.reducedEffects = new ReducedEffects(this);
         this.displayRenderer = DisplayRenderer.create(this);
+        Rehearsal.start(this, getFile());
 
-        applyFiles(new ArrayList<>(), problems -> {
+        List<String> problems = new ArrayList<>();
+        check(this.yamlConfiguration, this.messagesFile, problems);
+        applyFiles(problems, read -> {
         });
         registerEvents();
         this.reducedEffects.start();
@@ -342,25 +347,40 @@ public final class BlockDisplayCreator extends JavaPlugin {
     }
 
     /**
-     * Reads {@code config.yml}, {@code messages.yml} and every file of a custom block again. A file that is not valid
-     * YAML changes nothing: what was read of it before is kept.
+     * Reads {@code config.yml}, {@code messages.yml} and every file of a custom block again, off the server thread. A file that is not
+     * valid YAML changes nothing: what was read of it before is kept.
      *
      * @param onComplete run on the main thread once everything read is in use, with what is wrong in the files, one line
      *                   each (already written in the console)
      */
     public void reload(@NotNull Consumer<List<String>> onComplete) {
-        List<String> problems = new ArrayList<>();
-        this.yamlConfiguration = readAgain(this.yamlConfiguration, "config.yml", problems);
-        this.messagesFile = readAgain(this.messagesFile, "messages.yml", problems);
-        applyFiles(problems, onComplete);
+        YamlConfigFile options = this.yamlConfiguration;
+        YamlConfigFile messages = this.messagesFile;
+        getServer().getScheduler().runTaskAsynchronously(this, () -> {
+            List<String> problems = new ArrayList<>();
+            YamlConfigFile newOptions = readAgain(options, "config.yml", problems);
+            YamlConfigFile newMessages = readAgain(messages, "messages.yml", problems);
+            check(newOptions, newMessages, problems);
+            if (!isEnabled()) {
+                return;
+            }
+            getServer().getScheduler().runTask(this, () -> {
+                this.yamlConfiguration = newOptions;
+                this.messagesFile = newMessages;
+                applyFiles(problems, onComplete);
+            });
+        });
     }
 
+    /**
+     * What a settings file now holds, apart from what is in use of it; what is in use when it cannot be read.
+     */
     private YamlConfigFile readAgain(YamlConfigFile file, String name, List<String> problems) {
         if (!file.exists()) {
             return settingsFile(name);
         }
         try {
-            file.reload();
+            return new YamlConfigFile(file.getPath(), false);
         } catch (InvalidFileFormatException | UncheckedIOException e) {
             problems.add(name + ", " + e.getMessage() + ". What was read before is kept");
         }
@@ -368,40 +388,82 @@ public final class BlockDisplayCreator extends JavaPlugin {
     }
 
     /**
-     * Puts to use what was read of config.yml and messages.yml, then reads the files of the custom blocks.
+     * Tells what is wrong in the settings files.
      */
-    private void applyFiles(List<String> problems, Consumer<List<String>> onComplete) {
+    private void check(YamlConfigFile written, YamlConfigFile messages, List<String> problems) {
         FileConfiguration options = provided("config.yml");
-        for (String problem : SettingsCheck.problems(this.yamlConfiguration, options)) {
+        for (String problem : SettingsCheck.problems(written, options)) {
             problems.add("config.yml, " + problem + ": its last good value, or its default, is used");
         }
-        for (String problem : SettingsCheck.unknownKeys(this.yamlConfiguration, options, "break-hits.kinds")) {
+        for (String problem : SettingsCheck.unknownKeys(written, options, "break-hits.kinds")) {
             problems.add("config.yml, " + problem);
         }
-        for (String problem : SettingsCheck.problems(this.messagesFile, provided("messages.yml"))) {
+        for (String problem : SettingsCheck.problems(messages, provided("messages.yml"))) {
             problems.add("messages.yml, " + problem + ": its last good text, or its default, is used");
         }
         problems.forEach(getLogger()::warning);
+    }
 
-        this.initializeConfigValues();
-        if (this.islandDecorations != null) {
+    /**
+     * Puts to use what was read of config.yml and messages.yml, then reads the files of the custom blocks.
+     */
+    private void applyFiles(List<String> problems, Consumer<List<String>> onComplete) {
+        long costs = Costs.begin();
+        try {
+            this.initializeConfigValues();
             this.islandDecorations.reloadSettings();
+            this.reducedEffects.reloadSettings();
+        } finally {
+            Costs.end(Costs.Part.RELOAD, costs);
         }
-        this.reducedEffects.reloadSettings();
-
         this.customBlockStorage.readAll(found -> {
+            problems.addAll(found);
+            filesRead(() -> onComplete.accept(problems));
+        });
+    }
+
+    /**
+     * The files of the custom blocks have been read: what follows from them follows.
+     *
+     * @param done run once every block shown is as its file says
+     */
+    public void filesRead(@NotNull Runnable done) {
+        long costs = Costs.begin();
+        try {
+            this.islandDecorations.filesRead();
             if (this.displayRepairListener != null) {
                 this.displayRepairListener.invalidate();
+                this.displayRepairListener.nameLoadedClickBoxes(this.customBlockStorage.takeRenamed());
             }
-            if (this.islandDecorations != null) {
-                this.islandDecorations.filesRead();
-            }
-            if (this.displayRenderer != null) {
-                this.displayRenderer.reload();
-            }
-            problems.addAll(found);
-            onComplete.accept(problems);
-        });
+        } finally {
+            Costs.end(Costs.Part.RELOAD, costs);
+        }
+        if (this.displayRenderer != null) {
+            this.displayRenderer.reload(done);
+        } else {
+            done.run();
+        }
+    }
+
+    /**
+     * The file of one custom block has been read again, or is gone.
+     *
+     * @param done run once the blocks shown from it are as it says
+     */
+    public void fileRead(@NotNull String name, @NotNull Runnable done) {
+        long costs = Costs.begin();
+        try {
+            this.islandDecorations.filesRead();
+            this.displayRepairListener.invalidate();
+            this.displayRepairListener.nameLoadedClickBoxes(this.customBlockStorage.takeRenamed());
+        } finally {
+            Costs.end(Costs.Part.RELOAD, costs);
+        }
+        if (this.displayRenderer != null) {
+            this.displayRenderer.reload(name, done);
+        } else {
+            done.run();
+        }
     }
 
     /**

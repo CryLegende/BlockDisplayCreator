@@ -6,7 +6,7 @@
 
     <groupId>me.Genral_Breddok</groupId>
     <artifactId>BlockDisplayCreator</artifactId>
-    <version>1.5.4.4-p64</version>
+    <version>1.5.4.4-p65</version>
     <packaging>jar</packaging>
 
     <name>BlockDisplayCreator</name>
@@ -66,6 +66,10 @@
                 <version>3.10.1</version>
                 <configuration>
                     <release>17</release>
+                    <compilerArgs>
+                        <!-- each "a" + b is otherwise linked by the JVM the first time it is run, some in the ticks of the first chunks -->
+                        <arg>-XDstringConcat=inline</arg>
+                    </compilerArgs>
                     <!-- named here because javac no longer runs the processors it finds on the class path by itself (JDK 23+) -->
                     <annotationProcessorPaths>
                         <path>

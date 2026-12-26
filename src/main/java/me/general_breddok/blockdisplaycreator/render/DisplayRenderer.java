@@ -6,18 +6,20 @@ import me.general_breddok.blockdisplaycreator.custom.block.AbstractCustomBlock;
 import me.general_breddok.blockdisplaycreator.custom.block.BDCCustomBlockConfigStorage;
 import me.general_breddok.blockdisplaycreator.file.config.loader.CustomBlockConfigurationFile;
 import me.general_breddok.blockdisplaycreator.custom.block.BDCCustomBlockService;
+import me.general_breddok.blockdisplaycreator.custom.block.ChunkData;
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockKey;
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockRotation;
+import me.general_breddok.blockdisplaycreator.custom.block.StoredBlock;
 import me.general_breddok.blockdisplaycreator.data.manager.PersistentDataTypes;
 import me.general_breddok.blockdisplaycreator.file.config.value.BooleanConfigValue;
-import me.general_breddok.blockdisplaycreator.file.config.value.LongConfigValue;
+import me.general_breddok.blockdisplaycreator.island.DecorationTally;
 import me.general_breddok.blockdisplaycreator.island.IslandDecorations;
+import me.general_breddok.blockdisplaycreator.util.Costs;
 import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
-import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Display;
 import org.bukkit.entity.Entity;
@@ -34,27 +36,25 @@ import org.bukkit.event.world.ChunkLoadEvent;
 import org.bukkit.event.world.ChunkUnloadEvent;
 import org.bukkit.event.world.EntitiesLoadEvent;
 import org.bukkit.event.world.WorldUnloadEvent;
+import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
 import org.jetbrains.annotations.Nullable;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
+import java.lang.ref.Reference;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.function.Predicate;
 import java.util.logging.Level;
 
 /**
@@ -64,6 +64,9 @@ import java.util.logging.Level;
  * A custom block keeps its data in its chunk, with its interaction and collision entities. Its model, often dozens
  * of display entities, never changes once placed: instead of being stored, ticked and tracked by the server, it is
  * read once from the block's file and sent to each player who comes close, then removed when they leave.
+ * <p>
+ * The server thread never waits for what grows with what is placed: the models are read by workers (see {@link ModelReader}), and
+ * so are the blocks of a chunk that loads, from a copy of its data. It puts in service what they are done with, and sends it.
  * <p>
  * Blocks placed with real display entities are converted when their chunk loads: the entities are removed and the
  * block is shown from its file. With {@code packet-display: false} the conversion runs the other way.
@@ -80,9 +83,15 @@ public final class DisplayRenderer implements Listener {
     private static final int HEIGHT_STEP = 4;
     private static final int HEIGHT_MARGIN = 2;
     /**
-     * Time the chunks waiting to be read may take in one tick.
+     * Time the blocks whose display entities have to be removed from the world, or summoned again in it, may take in one tick, one
+     * at least: nothing else can be done with entities than on the server thread. Only the blocks placed before packet display and
+     * a change of {@code packet-display} have any.
      */
-    private static final long SCAN_BUDGET_NANOS = 8_000_000L;
+    private static final long CONVERSION_NANOS = 500_000L;
+    /**
+     * Stands among what a reload waits for while a worker finds which models it changes.
+     */
+    private static final String SORTING = "";
     /**
      * Ticks before a model that could not be read is read again.
      */
@@ -123,7 +132,6 @@ public final class DisplayRenderer implements Listener {
      * The chunks holding custom blocks shown through packets, read and written by {@link IslandDecorations}.
      */
     private static final String REGISTRY_FILE = "packet-display-chunks.txt";
-    private static final String OPTIMISED_FILE = "animation-cache.txt";
     /**
      * Ticks between two writes of {@link #REGISTRY_FILE} when it changed.
      */
@@ -143,42 +151,57 @@ public final class DisplayRenderer implements Listener {
 
     private final Map<UUID, Map<Long, List<PlacedDisplay>>> index = new ConcurrentHashMap<>();
     private final Map<UUID, Viewer> viewers = new HashMap<>();
-    private final Map<String, DisplayModel> models = new HashMap<>();
+    private final ModelReader reader;
+    /**
+     * The models in service. The workers look them up too, for the blocks of the chunks that load.
+     */
+    private final Map<String, DisplayModel> models = new ConcurrentHashMap<>();
     /**
      * For each of them, what its file held when it was read, and the options it was read with.
      */
-    private final Map<String, String> modelPrints = new HashMap<>();
+    private final Map<String, String> modelPrints = new ConcurrentHashMap<>();
     /**
-     * The custom blocks placed somewhere whose model is still to read: one from time to time while there is nothing else
-     * to do, so that a player who comes to an island does not wait for it.
+     * The models a worker reads, or is about to. One in service as its file was before stays so meanwhile.
      */
-    private final Deque<String> toRead = new ArrayDeque<>();
+    private final Map<String, ModelReader.Task> reading = new HashMap<>();
     /**
-     * What {@link Curves} keeps of each animation, by block and animation: the fingerprint of the
-     * animation it was worked out for, a tab, then the frames kept. Saved in {@link #OPTIMISED_FILE}.
+     * The models to read in advance: those placed somewhere, then those of the other files, which a player may place and a plugin may
+     * show. The workers take the next one whenever nothing is waited for.
      */
-    private final Map<String, String> optimised = new ConcurrentHashMap<>();
-    private volatile boolean optimisedDirty;
+    private final Queue<String> ahead = new ConcurrentLinkedQueue<>();
     /**
-     * Models whose animations are being worked out, off the main thread, one at a time.
+     * What the workers are done with and the server thread has to finish, in order, at the next tick.
      */
-    private final Set<String> optimising = ConcurrentHashMap.newKeySet();
-    private final java.util.concurrent.ExecutorService optimiser = java.util.concurrent.Executors.newSingleThreadExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "BlockDisplayCreator animation optimiser");
-        thread.setDaemon(true);
-        thread.setPriority(Thread.MIN_PRIORITY);
-        return thread;
-    });
+    private final Queue<Runnable> finished = new ConcurrentLinkedQueue<>();
+    /**
+     * By name, the chunks holding blocks whose model is not in service: it is being read, or cannot be.
+     */
+    private final Map<String, Set<ChunkTask>> waiting = new HashMap<>();
+    /**
+     * The reloads whose blocks do not all have their new model yet, and what is to be run once they do.
+     */
+    private final List<Reload> reloads = new ArrayList<>(1);
+    /**
+     * The options of config.yml the models are read with, as they were when the files were last read.
+     */
+    private String options = ModelReader.options();
+    /**
+     * Whether custom blocks were shown through packets when the files were last read.
+     */
+    private boolean wasActive = true;
+    /**
+     * The blocks whose display entities have to be removed from the world, or summoned again in it.
+     */
+    private final Deque<Conversion> conversions = new ArrayDeque<>();
     private int lightened;
     private long updatesBefore;
     private long updatesAfter;
     /**
      * The blocks whose model could not be read, with the tick from which it is tried again: a file may be missing
-     * for a while, or the summon refused where it was first tried.
+     * for a while.
      */
     private final Map<String, Integer> unavailableModels = new HashMap<>();
     private final Set<String> reportedModels = new HashSet<>();
-    private final Set<ChunkTask> retryChunks = new HashSet<>();
     private final Map<String, Integer> ranges = new HashMap<>();
     /**
      * The longest {@code display.view-distance} of the models read, in blocks: how far around them players look for
@@ -298,6 +321,10 @@ public final class DisplayRenderer implements Listener {
                 this.strays.put(placed, from);
             }
         }
+        /**
+         * What shares out among the ticks of a period those the players are looked at: they are not all looked at at once.
+         */
+        final int turn;
         UUID world;
         int chunkX;
         int chunkZ;
@@ -350,6 +377,7 @@ public final class DisplayRenderer implements Listener {
 
         Viewer(Player player) {
             this.player = player;
+            this.turn = player.getEntityId();
         }
 
         @Nullable
@@ -445,6 +473,30 @@ public final class DisplayRenderer implements Listener {
     }
 
     private record ChunkTask(UUID world, int x, int z, boolean unload) {
+    }
+
+    /**
+     * A block whose display entities are to be removed from the world, or summoned again in it.
+     */
+    private record Conversion(World world, int x, int y, int z) {
+    }
+
+    /**
+     * The custom blocks of a chunk, as a worker prepared them from its data.
+     *
+     * @param ready  those that only have to be shown
+     * @param others those whose model is not in service, and those that have display entities in the world
+     */
+    private record Content(World world, int x, int z, List<PlacedDisplay> ready, List<StoredBlock> others) {
+    }
+
+    /**
+     * A reload under way.
+     *
+     * @param left the models whose blocks wait for what their file now says
+     * @param done run once none does
+     */
+    private record Reload(Set<String> left, Runnable done) {
     }
 
     /**
@@ -550,8 +602,8 @@ public final class DisplayRenderer implements Listener {
     private DisplayRenderer(BlockDisplayCreator plugin, NmsBridge nms) {
         this.plugin = plugin;
         this.nms = nms;
+        this.reader = new ModelReader(plugin, nms);
         loadRegistry();
-        loadOptimised();
     }
 
     /**
@@ -610,53 +662,64 @@ public final class DisplayRenderer implements Listener {
     // ---------- Placing and breaking ----------
 
     /**
-     * Makes sure the model of a custom block about to be placed can be shown.
+     * Makes sure the model of a custom block about to be placed can be shown: it is read there and then when it is not.
      *
-     * @param location where the block is placed, in a loaded chunk
+     * @param location where the block is placed
      * @return false when its summon commands create no display entity
      */
-    public synchronized boolean prepare(String name, Location location) {
+    public boolean prepare(String name, Location location) {
         // a placement is worth a new reading, whenever the last one failed
-        if (this.unavailableModels.getOrDefault(name, 0) != Integer.MAX_VALUE) {
-            this.unavailableModels.remove(name);
-        }
-        return model(name, location.getWorld(), location.getBlockX() >> 4, location.getBlockZ() >> 4) != null;
+        return readNow(name, true) != null;
     }
 
     /**
-     * The model a placement preview of a custom block is drawn with, read from its file the first time it is needed;
-     * null while blocks are not shown through packets, or when it cannot be read.
+     * The model a placement preview of a custom block is drawn with; null while blocks are not shown through packets, when it cannot
+     * be read, and while a worker reads it (see {@link #isReading}).
      */
     @Nullable
-    synchronized DisplayModel previewModel(String name, World world, int chunkX, int chunkZ) {
+    synchronized DisplayModel previewModel(String name) {
         if (!isActive()) {
             return null;
         }
-        return modelFor(name, world.isChunkLoaded(chunkX, chunkZ) ? world.getChunkAt(chunkX, chunkZ) : null);
+        DisplayModel model = this.models.get(name);
+        if (model == null && !isUnavailable(name)) {
+            request(name, ModelReader.AT_ONCE);
+        }
+        return model;
+    }
+
+    /**
+     * Whether a worker reads the model of a custom block: it is there a tick or two later.
+     */
+    synchronized boolean isReading(String name) {
+        return this.reading.containsKey(name);
     }
 
     /**
      * Starts showing a custom block that was just placed, and stores how with its data.
      */
-    public synchronized void placed(String name, Location location, CustomBlockRotation rotation, CustomBlockData data) {
+    public void placed(String name, Location location, CustomBlockRotation rotation, CustomBlockData data) {
         World world = location.getWorld();
-        DisplayModel model = model(name, world, location.getBlockX() >> 4, location.getBlockZ() >> 4);
+        DisplayModel model = readNow(name, false);
         if (model == null) {
             return;
         }
-        PlacedDisplay placed = new PlacedDisplay(world, location.getBlockX(), location.getBlockY(), location.getBlockZ(), name, rotation);
-        placed.baseX = location.getX();
-        placed.baseY = location.getY();
-        placed.baseZ = location.getZ();
-        String placement = placed.placement();
-        if (placement != null) {
-            data.set(CustomBlockKey.RENDER, PersistentDataType.STRING, placement);
+        synchronized (this) {
+            PlacedDisplay placed = new PlacedDisplay(world, location.getBlockX(), location.getBlockY(), location.getBlockZ(), name, rotation);
+            placed.baseX = location.getX();
+            placed.baseY = location.getY();
+            placed.baseZ = location.getZ();
+            String placement = placed.placement();
+            if (placement != null) {
+                data.set(CustomBlockKey.RENDER, PersistentDataType.STRING, placement);
+            }
+            removed(location.getBlock());
+            placed.bind(model, this.nms);
+            stand(placed);
+            guardHitbox(placed, data);
+            add(placed);
+            start(placed, DisplayAnimation.Trigger.PLACE, null);
         }
-        removed(location.getBlock());
-        placed.bind(model, this.nms);
-        guardHitbox(placed, data);
-        add(placed);
-        start(placed, DisplayAnimation.Trigger.PLACE, null);
     }
 
     /**
@@ -1173,20 +1236,26 @@ public final class DisplayRenderer implements Listener {
     /**
      * Reads again how the custom block of a block is shown, after its data changed.
      */
-    public synchronized void refresh(Block block) {
-        removed(block);
-        Chunk chunk = block.getChunk();
-        if (chunk.isEntitiesLoaded()) {
-            Map<Long, List<PlacedDisplay>> chunks = chunks(block.getWorld());
-            long key = chunkKey(chunk.getX(), chunk.getZ());
-            List<PlacedDisplay> list = chunks.get(key);
-            if (list == null) {
-                list = new ArrayList<>();
-            }
-            read(block, chunk, list);
-            if (!list.isEmpty()) {
-                chunks.put(key, list);
-                register(block.getWorld(), chunk.getX(), chunk.getZ());
+    public void refresh(Block block) {
+        String name = new CustomBlockData(block, this.plugin).get(CustomBlockKey.NAME, PersistentDataType.STRING);
+        if (name != null && isActive()) {
+            readNow(name, false);
+        }
+        synchronized (this) {
+            removed(block);
+            Chunk chunk = block.getChunk();
+            if (chunk.isEntitiesLoaded()) {
+                Map<Long, List<PlacedDisplay>> chunks = chunks(block.getWorld());
+                long key = chunkKey(chunk.getX(), chunk.getZ());
+                List<PlacedDisplay> list = chunks.get(key);
+                if (list == null) {
+                    list = new ArrayList<>();
+                }
+                read(block, chunk, list);
+                if (!list.isEmpty()) {
+                    chunks.put(key, list);
+                    register(block.getWorld(), chunk.getX(), chunk.getZ());
+                }
             }
         }
     }
@@ -1292,13 +1361,11 @@ public final class DisplayRenderer implements Listener {
      *              not apply. Its chunk must be loaded
      * @param size  what the size of the model is multiplied by, around that point: 1 for the size of its file
      * @return what was shown, or null when the file is unknown, draws nothing or keeps its model in its item, the
-     * chunk is not loaded, packet display is off, or the owner is not enabled; null too the first time a model is
-     * asked for from inside a command (one of the owner's commands, or an event a command fires): it is read from its
-     * file at the next tick, and shown when asked again
+     * chunk is not loaded, packet display is off, or the owner is not enabled. A model not read yet is read in the call
      * @throws IllegalArgumentException when the size is not a positive number or the location has no world
      */
     @Nullable
-    public synchronized ShownModel show(org.bukkit.plugin.Plugin owner, String model, Location where, float size) {
+    public ShownModel show(org.bukkit.plugin.Plugin owner, String model, Location where, float size) {
         return show(owner, model, where, size, (Player) null);
     }
 
@@ -1309,7 +1376,7 @@ public final class DisplayRenderer implements Listener {
      * @param only the only player who sees it, null for everyone close enough
      */
     @Nullable
-    public synchronized ShownModel show(org.bukkit.plugin.Plugin owner, String model, Location where, float size, @Nullable Player only) {
+    public ShownModel show(org.bukkit.plugin.Plugin owner, String model, Location where, float size, @Nullable Player only) {
         java.util.Objects.requireNonNull(owner, "owner");
         java.util.Objects.requireNonNull(model, "model");
         World world = where.getWorld();
@@ -1324,10 +1391,17 @@ public final class DisplayRenderer implements Listener {
         if (!isActive() || !owner.isEnabled() || !this.plugin.isEnabled() || !world.isChunkLoaded(chunkX, chunkZ)) {
             return null;
         }
-        DisplayModel read = modelFor(model, world.getChunkAt(chunkX, chunkZ));
+        DisplayModel read = readNow(model, false);
         if (read == null) {
             return null;
         }
+        synchronized (this) {
+            return show(owner, read, model, where, size, only);
+        }
+    }
+
+    private ShownModel show(org.bukkit.plugin.Plugin owner, DisplayModel read, String model, Location where, float size, @Nullable Player only) {
+        World world = where.getWorld();
         PlacedDisplay placed = new PlacedDisplay(world, where.getBlockX(), where.getBlockY(), where.getBlockZ(), model,
                 new me.general_breddok.blockdisplaycreator.custom.block.BDCCustomBlockRotation(org.bukkit.block.BlockFace.UP, where.getYaw()));
         placed.baseX = where.getX();
@@ -1340,8 +1414,9 @@ public final class DisplayRenderer implements Listener {
         shown.placed = placed;
         placed.shownFor = shown;
         placed.bind(read, this.nms);
+        stand(placed);
         this.shownModels.computeIfAbsent(world.getUID(), k -> new ConcurrentHashMap<>())
-                .computeIfAbsent(chunkKey(chunkX, chunkZ), k -> new ArrayList<>(1)).add(placed);
+                .computeIfAbsent(chunkKey(placed.chunkX(), placed.chunkZ()), k -> new ArrayList<>(1)).add(placed);
         showModel(placed);
         return shown;
     }
@@ -1403,38 +1478,20 @@ public final class DisplayRenderer implements Listener {
      * Whether a model of that name can be shown: its file is known, draws something and does not keep its model in
      * its item, and packet display is on. Read from the file the first time it is asked, as a placement would.
      */
-    public synchronized boolean knows(String model) {
-        if (!isActive()) {
-            return false;
-        }
-        if (modelFor(model, null) != null) {
-            return true;
-        }
-        if (this.unavailableModels.containsKey(model)) {
-            // its last reading found no file, or nothing drawn
-            return false;
-        }
-        // not read yet (asked from inside a command, or no chunk loaded): its file says
-        AbstractCustomBlock definition = definition(model);
-        return definition != null && !"item".equals(definition.getSaveSystem());
+    public boolean knows(String model) {
+        return isActive() && readNow(model, false) != null;
     }
 
     /**
      * The names of all the animations of a model, whatever starts them, in the order of its file; empty for an unknown
      * model.
      */
-    public synchronized Set<String> animations(String model) {
+    public Set<String> animations(String model) {
         Set<String> names = new java.util.LinkedHashSet<>();
-        DisplayModel read = isActive() ? modelFor(model, null) : null;
+        DisplayModel read = isActive() ? readNow(model, false) : null;
         if (read != null) {
             for (DisplayAnimation animation : read.animations) {
                 names.add(animation.name);
-            }
-        } else if (isActive() && !this.unavailableModels.containsKey(model)) {
-            // not read yet: its file says
-            ConfigurationSection section = animationSection(model);
-            if (section != null) {
-                names.addAll(section.getKeys(false));
             }
         }
         return java.util.Collections.unmodifiableSet(names);
@@ -1446,11 +1503,10 @@ public final class DisplayRenderer implements Listener {
      *
      * @param model     the name of the custom block file
      * @param animation the name of the animation, whatever case it is written in
-     * @return its length in ticks, -1 when the model or the animation is unknown (or the model cannot be read now, see
-     * {@link #show(org.bukkit.plugin.Plugin, String, Location, float)})
+     * @return its length in ticks, -1 when the model or the animation is unknown
      */
-    public synchronized int duration(String model, String animation) {
-        DisplayModel read = isActive() && model != null && animation != null ? modelFor(model, null) : null;
+    public int duration(String model, String animation) {
+        DisplayModel read = isActive() && model != null && animation != null ? readNow(model, false) : null;
         if (read == null) {
             return -1;
         }
@@ -1461,11 +1517,10 @@ public final class DisplayRenderer implements Listener {
     /**
      * The box that holds what a model draws at rest: {minX, minY, minZ, maxX, maxY, maxZ}, in blocks around the point
      * it is shown at, in the model's own axes (before the yaw it is shown with turns it) and at the size of its file
-     * (to be multiplied by the size it is shown at). Null for an unknown model, or one not read yet (see
-     * {@link #show(org.bukkit.plugin.Plugin, String, Location, float)}).
+     * (to be multiplied by the size it is shown at). Null for an unknown model.
      */
-    public synchronized double @Nullable [] bounds(String model) {
-        DisplayModel read = isActive() ? modelFor(model, null) : null;
+    public double @Nullable [] bounds(String model) {
+        DisplayModel read = isActive() ? readNow(model, false) : null;
         if (read == null) {
             return null;
         }
@@ -1478,54 +1533,8 @@ public final class DisplayRenderer implements Listener {
     }
 
     /**
-     * The model of a file, for a model shown for another plugin: read now when it has not been, in a chunk whose
-     * entities are loaded (the given one when it can).
-     * <p>
-     * A model is read by running its summon commands. Inside a command (another plugin's command, or an event it
-     * fires), those would only run once that command ends: nothing would be read, and the entities they summon would
-     * stay in the world. It is then read at the next tick, and null is given until then.
-     *
-     * @return null when it cannot be read, or not now
-     */
-    @Nullable
-    private DisplayModel modelFor(String name, @Nullable Chunk preferred) {
-        DisplayModel model = this.models.get(name);
-        if (model != null) {
-            return model;
-        }
-        if (this.nms.inCommand() && !this.nms.canRunCommandsNow()) {
-            // a server where the command running cannot be set aside: read at the next tick
-            readSoon(name);
-            return null;
-        }
-        Chunk chunk = preferred != null && preferred.isEntitiesLoaded() ? preferred : someLoadedChunk();
-        return chunk == null ? null : model(name, chunk.getWorld(), chunk.getX(), chunk.getZ());
-    }
-
-    /**
-     * The models asked for from inside a command, read at the next tick.
-     */
-    private final Set<String> readingSoon = new HashSet<>();
-
-    private void readSoon(String name) {
-        if (!this.readingSoon.add(name) || !this.plugin.isEnabled()) {
-            return;
-        }
-        // a task of the server starts outside any command: the model is read there even where that cannot be told
-        Bukkit.getScheduler().runTask(this.plugin, () -> {
-            synchronized (this) {
-                this.readingSoon.remove(name);
-                Chunk chunk = isActive() ? someLoadedChunk() : null;
-                if (chunk != null) {
-                    model(name, chunk.getWorld(), chunk.getX(), chunk.getZ());
-                }
-            }
-        });
-    }
-
-    /**
-     * A chunk whose entities are loaded, to read a model in: where a player stands, else the spawn of a world, else
-     * any.
+     * A chunk whose entities are loaded, to read in the world a model that cannot be read otherwise: where a player stands, else the
+     * spawn of a world, else any.
      */
     @Nullable
     private Chunk someLoadedChunk() {
@@ -1648,44 +1657,6 @@ public final class DisplayRenderer implements Listener {
     private boolean showsIn(Chunk chunk) {
         Map<Long, List<PlacedDisplay>> chunks = this.shownModels.get(chunk.getWorld().getUID());
         return chunks != null && chunks.containsKey(chunkKey(chunk.getX(), chunk.getZ()));
-    }
-
-    /**
-     * Gives the models shown for other plugins their file again after a reload: a model whose file is gone or draws nothing
-     * any more is let go.
-     *
-     * @param changed whether the file of a name is another than the one its models were read from
-     */
-    private void reloadModels(Predicate<String> changed) {
-        if (this.preview != null) {
-            // the previews held are shown again with the new files
-            this.preview.reloaded();
-        }
-        for (Map<Long, List<PlacedDisplay>> chunks : this.shownModels.values()) {
-            for (Iterator<List<PlacedDisplay>> lists = chunks.values().iterator(); lists.hasNext(); ) {
-                List<PlacedDisplay> list = lists.next();
-                for (Iterator<PlacedDisplay> iterator = list.iterator(); iterator.hasNext(); ) {
-                    PlacedDisplay placed = iterator.next();
-                    if (!changed.test(placed.modelName)) {
-                        continue;
-                    }
-                    hide(placed);
-                    this.playing.remove(placed);
-                    DisplayModel model = isActive() ? modelFor(placed.modelName, placed.world.getChunkAt(placed.chunkX(), placed.chunkZ())) : null;
-                    if (model == null) {
-                        iterator.remove();
-                        drop(placed);
-                    } else {
-                        // new ids: a client still drawing the old ones is told to remove them when it gets the new
-                        placed.bind(model, this.nms);
-                        showModel(placed);
-                    }
-                }
-                if (list.isEmpty()) {
-                    lists.remove();
-                }
-            }
-        }
     }
 
     /**
@@ -1992,6 +1963,7 @@ public final class DisplayRenderer implements Listener {
         layHitbox(placed, data);
         // its click boxes were summoned again
         guardHitbox(placed, data);
+        stand(placed);
     }
 
     /**
@@ -2300,94 +2272,160 @@ public final class DisplayRenderer implements Listener {
     // ---------- Reload, reset, shutdown ----------
 
     /**
-     * Shows every custom block again from its file: called once the files have been read, at start and at reload.
+     * Shows every custom block from its file: called once the files have been read, at start and at reload. A block whose file says
+     * something else than when its model was read stays as it is until the new one has been, then changes in one frame.
+     *
+     * @param done run on the server thread once every block shown is as its file says
      */
-    public synchronized void reload() {
-        // a block leaves and comes back in the same frame
-        this.nms.gather();
+    public void reload(Runnable done) {
+        long costs = Costs.begin();
         try {
-            showAgain();
+            synchronized (this) {
+                this.nms.gather();
+                try {
+                    showAgain(done);
+                } finally {
+                    this.nms.release();
+                }
+            }
+            endReloads();
         } finally {
-            this.nms.release();
+            Costs.end(Costs.Part.RELOAD, costs);
         }
     }
 
-    private void showAgain() {
-        // the click boxes already placed take the hover name their file has now
-        if (this.plugin.getDisplayRepairListener() != null) {
-            this.plugin.getDisplayRepairListener().nameLoadedClickBoxes(null);
-        }
-        // a model whose file says what it said stays, and its blocks with it: they are not even sent again
-        boolean active = isActive();
-        this.models.keySet().removeIf(name -> !active || !unchanged(name));
-        this.modelPrints.keySet().retainAll(this.models.keySet());
+    private void showAgain(Runnable done) {
+        this.options = ModelReader.options();
+        // what is being read was asked with the files of before
+        this.reading.clear();
+        this.ahead.clear();
         this.unavailableModels.clear();
         this.reportedModels.clear();
-        this.retryChunks.clear();
-        this.ranges.clear();
-        this.farthest = 0;
-        this.anyConditional = false;
-        this.models.values().forEach(this::counted);
         this.reportedConditions.clear();
+        this.conversions.clear();
+        // the chunks they stand for are found again by what they hold
+        this.waiting.clear();
         warnWithoutPlaceholders();
-        Set<String> kept = Set.copyOf(this.models.keySet());
-
-        if (!active) {
-            // every block shown through packets is read again, and given real entities
-            for (Map<Long, List<PlacedDisplay>> chunks : this.index.values()) {
-                chunks.values().forEach(list -> list.forEach(placed -> {
-                    hide(placed);
-                    this.playing.remove(placed);
-                }));
-            }
-            this.index.clear();
+        if (!isActive()) {
+            showNothing();
         }
-        for (Map<Long, List<PlacedDisplay>> chunks : this.index.values()) {
-            for (Iterator<List<PlacedDisplay>> lists = chunks.values().iterator(); lists.hasNext(); ) {
-                List<PlacedDisplay> list = lists.next();
-                for (Iterator<PlacedDisplay> iterator = list.iterator(); iterator.hasNext(); ) {
-                    PlacedDisplay placed = iterator.next();
-                    if (placed.settings != null) {
-                        this.farthest = Math.max(this.farthest, placed.settings.viewDistance);
-                    }
-                    if (kept.contains(placed.modelName)) {
-                        continue;
-                    }
-                    // read again and given new entity ids: what was played for players on it is dropped
-                    hide(placed);
-                    this.playing.remove(placed);
-                    DisplayModel model = model(placed.modelName, placed.world, placed.chunkX(), placed.chunkZ());
-                    if (model == null) {
-                        iterator.remove();
-                    } else {
-                        CustomBlockData data = new CustomBlockData(placed.world.getBlockAt(placed.x, placed.y, placed.z), this.plugin);
-                        refreshHitbox(placed, model, data);
-                        placed.bind(model, this.nms);
-                        // a visible-if added, changed or removed applies to the blocks already placed
-                        guardHitbox(placed, data);
-                        show(placed);
-                    }
-                }
-                if (list.isEmpty()) {
-                    lists.remove();
-                }
-            }
-        }
-        // the models shown for other plugins take their new file, or go when it no longer draws anything
-        reloadModels(name -> !kept.contains(name));
         for (Viewer viewer : this.viewers.values()) {
             // how far those with reduced effects are sent the blocks from may have changed
             viewer.stale |= viewer.reduced;
         }
-        // blocks whose file was missing, and blocks to convert
+        if (this.preview != null) {
+            this.preview.reloaded();
+        }
+        Reload reload = new Reload(new HashSet<>(Set.of(SORTING)), done);
+        this.reloads.add(reload);
+        this.reader.execute(ModelReader.AT_ONCE, () -> sort(reload));
+    }
+
+    /**
+     * Finds what a reload changes, and has it read. A model whose file says what it said stays, and its blocks with it: they are not even
+     * sent again. Done by a worker.
+     */
+    private void sort(Reload reload) {
         for (World world : Bukkit.getWorlds()) {
-            for (Chunk chunk : world.getLoadedChunks()) {
-                queue(chunk);
+            int range = range(world);
+            synchronized (this) {
+                this.ranges.put(world.getName(), range);
             }
         }
-        this.toRead.clear();
-        if (active && this.plugin.getIslandDecorations() != null) {
-            this.toRead.addAll(this.plugin.getIslandDecorations().placedNames());
+        List<String> changed = new ArrayList<>();
+        for (String name : this.models.keySet()) {
+            if (!unchanged(name)) {
+                changed.add(name);
+            }
+        }
+        for (String name : changed) {
+            synchronized (this) {
+                reload.left().add(name);
+                if (request(name, ModelReader.SOON) == null) {
+                    // its file is gone
+                    this.finished.add(() -> withdraw(name));
+                }
+            }
+        }
+        // the chunks that hold more than what is shown of them: blocks whose file was missing or drew nothing, chunks loaded before the
+        // files were read, blocks to convert
+        IslandDecorations decorations = this.plugin.getIslandDecorations();
+        decorations.forEachChunk((world, chunkX, chunkZ, blocks) -> {
+            Map<Long, List<PlacedDisplay>> chunks = this.index.get(world.getUID());
+            List<PlacedDisplay> shown = chunks == null ? null : chunks.get(chunkKey(chunkX, chunkZ));
+            if (blocks != (shown == null ? 0 : shown.size()) && world.isChunkLoaded(chunkX, chunkZ)) {
+                this.tasks.add(new ChunkTask(world.getUID(), chunkX, chunkZ, false));
+            }
+        });
+        synchronized (this) {
+            reload.left().remove(SORTING);
+        }
+        if (isActive()) {
+            this.ahead.addAll(decorations.placedNames());
+            this.ahead.addAll(this.plugin.getCustomBlockService().getStorage().getNames());
+            for (int i = 0; i < this.reader.workers(); i++) {
+                this.reader.execute(ModelReader.AHEAD, this::readAhead);
+            }
+        }
+    }
+
+    /**
+     * Packet display is off: nothing is shown any more, and every block is given its display entities back.
+     */
+    private void showNothing() {
+        for (Map<Long, List<PlacedDisplay>> chunks : this.shownModels.values()) {
+            chunks.values().forEach(list -> list.forEach(this::drop));
+        }
+        this.shownModels.clear();
+        for (Map<Long, List<PlacedDisplay>> chunks : this.index.values()) {
+            chunks.values().forEach(list -> list.forEach(placed -> {
+                hide(placed);
+                this.playing.remove(placed);
+            }));
+        }
+        this.index.clear();
+        this.models.clear();
+        this.modelPrints.clear();
+    }
+
+    /**
+     * Runs what waited for the end of the reloads that are over.
+     */
+    private void endReloads() {
+        List<Runnable> over = null;
+        synchronized (this) {
+            for (Iterator<Reload> iterator = this.reloads.iterator(); iterator.hasNext(); ) {
+                Reload reload = iterator.next();
+                if (reload.left().isEmpty()) {
+                    iterator.remove();
+                    over = over == null ? new ArrayList<>(1) : over;
+                    over.add(reload.done());
+                }
+            }
+            if (over != null) {
+                count();
+            }
+        }
+        if (over != null) {
+            over.forEach(Runnable::run);
+        }
+    }
+
+    /**
+     * How far players look for blocks and whether some are only seen at times, from what is in service.
+     */
+    private void count() {
+        this.farthest = 0;
+        this.anyConditional = false;
+        this.models.values().forEach(this::counted);
+        for (Map<Long, List<PlacedDisplay>> chunks : this.index.values()) {
+            for (List<PlacedDisplay> list : chunks.values()) {
+                for (PlacedDisplay placed : list) {
+                    if (placed.settings != null) {
+                        this.farthest = Math.max(this.farthest, placed.settings.viewDistance);
+                    }
+                }
+            }
         }
     }
 
@@ -2395,20 +2433,8 @@ public final class DisplayRenderer implements Listener {
      * Whether the file of a custom block says what it said when its model was read; false when it cannot be told.
      */
     private boolean unchanged(String name) {
-        String print = print(name);
+        String print = ModelReader.Source.print(file(name), this.options);
         return print != null && print.equals(this.modelPrints.get(name));
-    }
-
-    /**
-     * What the file of a custom block holds, and the options its model is read with: a model read with the same is the
-     * same. Null when it cannot be told.
-     */
-    @Nullable
-    private String print(String name) {
-        CustomBlockConfigurationFile file = file(name);
-        String content = file == null ? null : file.getFingerprint();
-        return content == null ? null : content + ' ' + BooleanConfigValue.ANIMATION_OPTIMISATION + ' ' + BooleanConfigValue.ANIMATION_EASING
-                + ' ' + BooleanConfigValue.ANIMATION_FRAME_DELTAS + ' ' + BooleanConfigValue.LOOP_DISTANCE_FREEZE + ' ' + LongConfigValue.ANIMATION_PARTICLES_MAX;
     }
 
     /**
@@ -2420,125 +2446,53 @@ public final class DisplayRenderer implements Listener {
     }
 
     /**
-     * Ticks between two models read ahead.
+     * Reads the next of the models to read in advance, then lets the worker go to what is waited for before the one after: the first
+     * player who sees a model, the first plugin that shows it, finds it ready.
      */
-    private static final int READ_AHEAD_PERIOD = 4;
-
     private void readAhead() {
-        if (this.toRead.isEmpty() || this.tick % READ_AHEAD_PERIOD != 0 || !isActive()) {
-            return;
-        }
-        this.toRead.removeIf(name -> this.models.containsKey(name) || this.unavailableModels.containsKey(name) || definition(name) == null);
-        Chunk chunk = this.toRead.isEmpty() ? null : chunkOutOfSight();
-        if (chunk != null) {
-            model(this.toRead.poll(), chunk.getWorld(), chunk.getX(), chunk.getZ());
-        }
-    }
-
-    private static final int[][] SIDES = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-
-    /**
-     * A loaded chunk to read a model ahead in, too far from every player for the server to send him what stands above it;
-     * null when there is none at the moment. A model is read from entities that stand there for an instant, and the server
-     * sends an entity to the players around it however high it stands: whoever the models were read next to would be sent
-     * the parts of hundreds of them.
-     */
-    @Nullable
-    private Chunk chunkOutOfSight() {
-        for (World world : Bukkit.getWorlds()) {
-            List<Player> players = world.getPlayers();
-            if (players.isEmpty()) {
-                for (Chunk chunk : world.getLoadedChunks()) {
-                    if (chunk.isEntitiesLoaded()) {
-                        return chunk;
-                    }
-                }
-                continue;
-            }
-            // one chunk further than a player is sent: its middle is out of reach from anywhere in his own, and it is loaded
-            int away = radius(world) + 1;
-            for (Player player : players) {
-                Location at = player.getLocation(this.here);
-                int chunkX = at.getBlockX() >> 4;
-                int chunkZ = at.getBlockZ() >> 4;
-                for (int[] side : SIDES) {
-                    int x = chunkX + side[0] * away;
-                    int z = chunkZ + side[1] * away;
-                    if (world.isChunkLoaded(x, z) && world.getChunkAt(x, z).isEntitiesLoaded() && isOutOfSight(players, (x << 4) + 8.5, (z << 4) + 8.5, defaultViewBlocks(world))) {
-                        return world.getChunkAt(x, z);
-                    }
+        ModelReader.Task task = null;
+        String name;
+        while (task == null && (name = this.ahead.poll()) != null) {
+            synchronized (this) {
+                if (isActive() && !this.models.containsKey(name) && !isUnavailable(name) && !this.reading.containsKey(name)) {
+                    task = request(name, ModelReader.BY_CALLER);
                 }
             }
         }
-        return null;
-    }
-
-    private boolean isOutOfSight(List<Player> players, double x, double z, int reach) {
-        for (Player player : players) {
-            Location at = player.getLocation(this.here);
-            double dx = at.getX() - x;
-            double dz = at.getZ() - z;
-            if (dx * dx + dz * dz <= (double) reach * reach) {
-                return false;
-            }
+        if (task != null) {
+            task.run();
+            this.reader.execute(ModelReader.AHEAD, this::readAhead);
         }
-        return true;
     }
 
     /**
      * Shows again from its file every placed block and every model shown for another plugin of one custom block,
-     * once that file alone has been read again ({@code /bdc reload <block>}): the others are left as they are. A
-     * block whose file is gone or draws nothing any more stops being shown, as at a whole reload.
+     * once that file alone has been read again ({@code /bdc reload <block>}): the others are left as they are. They stay as they are
+     * until their new model has been read, then change in one frame. A block whose file is gone or draws nothing any more stops being
+     * shown, as at a whole reload.
+     *
+     * @param done run on the server thread once they are as their file says
      */
-    public synchronized void reload(String name) {
-        this.nms.gather();
-        try {
-            showAgain(name);
-        } finally {
-            this.nms.release();
-        }
-    }
-
-    private void showAgain(String name) {
-        if (this.plugin.getDisplayRepairListener() != null) {
-            this.plugin.getDisplayRepairListener().nameLoadedClickBoxes(name);
-        }
-        this.models.remove(name);
-        this.modelPrints.remove(name);
-        this.unavailableModels.remove(name);
-        this.reportedModels.remove(name);
-        if (!isActive()) {
-            return;
-        }
-        for (Map.Entry<UUID, Map<Long, List<PlacedDisplay>>> worlds : this.index.entrySet()) {
-            for (Iterator<List<PlacedDisplay>> lists = worlds.getValue().values().iterator(); lists.hasNext(); ) {
-                List<PlacedDisplay> list = lists.next();
-                for (Iterator<PlacedDisplay> iterator = list.iterator(); iterator.hasNext(); ) {
-                    PlacedDisplay placed = iterator.next();
-                    if (!placed.modelName.equals(name)) {
-                        continue;
-                    }
-                    hide(placed);
-                    this.playing.remove(placed);
-                    DisplayModel model = model(name, placed.world, placed.chunkX(), placed.chunkZ());
-                    if (model == null) {
-                        // read again once its file draws something (see read)
-                        iterator.remove();
-                        this.tasks.add(new ChunkTask(worlds.getKey(), placed.chunkX(), placed.chunkZ(), false));
-                    } else {
-                        CustomBlockData data = new CustomBlockData(placed.world.getBlockAt(placed.x, placed.y, placed.z), this.plugin);
-                        refreshHitbox(placed, model, data);
-                        placed.bind(model, this.nms);
-                        guardHitbox(placed, data);
-                        show(placed);
-                    }
+    public void reload(String name, Runnable done) {
+        synchronized (this) {
+            this.reading.remove(name);
+            this.unavailableModels.remove(name);
+            this.reportedModels.remove(name);
+            Set<String> left = new HashSet<>();
+            if (isActive()) {
+                left.add(name);
+                this.reloads.add(new Reload(left, done));
+                if (request(name, ModelReader.AT_ONCE) == null) {
+                    withdraw(name);
                 }
-                if (list.isEmpty()) {
-                    lists.remove();
+                if (this.preview != null) {
+                    this.preview.reloaded();
                 }
+            } else {
+                this.reloads.add(new Reload(left, done));
             }
         }
-        reloadModels(name::equals);
+        endReloads();
     }
 
     /**
@@ -2600,25 +2554,28 @@ public final class DisplayRenderer implements Listener {
             this.registryDirty = false;
             saveRegistry(true);
         }
-        this.optimiser.shutdownNow();
-        if (this.optimisedDirty) {
-            this.optimisedDirty = false;
-            saveOptimised(new LinkedHashMap<>(this.optimised));
-        }
+        this.reader.shutdown();
+        this.finished.clear();
     }
 
     // ---------- Events ----------
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onChunkLoad(ChunkLoadEvent event) {
-        queue(event.getChunk());
+        if (event.getChunk().isEntitiesLoaded()) {
+            // else it is looked at once they are
+            queue(event.getChunk());
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onEntitiesLoad(EntitiesLoadEvent event) {
-        queue(event.getChunk());
-        if (this.anyConditional) {
+        long costs = Costs.begin();
+        try {
+            queue(event.getChunk());
             guardLoaded(event.getEntities());
+        } finally {
+            Costs.end(Costs.Part.CHUNK_LOADS, costs);
         }
     }
 
@@ -2626,24 +2583,28 @@ public final class DisplayRenderer implements Listener {
      * Hides at once the interactions and collisions of blocks with a {@code display.visible-if} that come back with
      * their chunk, before anyone can click them: they may stand in another chunk than their block, read later.
      */
-    private synchronized void guardLoaded(List<Entity> entities) {
+    private void guardLoaded(List<Entity> entities) {
+        BDCCustomBlockConfigStorage storage = this.plugin.getCustomBlockStorage();
+        if (!isActive() || !storage.hasConditional()) {
+            return;
+        }
         for (Entity entity : entities) {
             if (!(entity instanceof Interaction) && !(entity instanceof Shulker)) {
                 continue;
             }
-            CustomBlockKey.DataHolder holder = CustomBlockKey.holder(entity);
-            String name = holder.getName();
-            DisplayModel model = name == null ? null : this.models.get(name);
-            if (model == null || !model.conditional()) {
+            String name = entity.getPersistentDataContainer().get(CustomBlockKey.NAME, PersistentDataType.STRING);
+            if (name == null || !storage.isConditional(name)) {
                 continue;
             }
-            Location at = holder.getLocation();
-            PlacedDisplay placed = at == null ? null : find(entity.getWorld(), at.getBlockX(), at.getBlockY(), at.getBlockZ());
-            for (Entity part : hitboxParts(entity)) {
-                part.setVisibleByDefault(false);
-                if (placed != null && this.plugin.isEnabled()) {
-                    for (Viewer viewer : placed.viewers) {
-                        viewer.player.showEntity(this.plugin, part);
+            Location at = CustomBlockKey.holder(entity).getLocation();
+            synchronized (this) {
+                PlacedDisplay placed = at == null ? null : find(entity.getWorld(), at.getBlockX(), at.getBlockY(), at.getBlockZ());
+                for (Entity part : hitboxParts(entity)) {
+                    part.setVisibleByDefault(false);
+                    if (placed != null && this.plugin.isEnabled()) {
+                        for (Viewer viewer : placed.viewers) {
+                            viewer.player.showEntity(this.plugin, part);
+                        }
                     }
                 }
             }
@@ -2713,59 +2674,60 @@ public final class DisplayRenderer implements Listener {
     }
 
     /**
-     * Chunks hold the data of other plugins too, and most hold none: only those with data are worth reading.
+     * Only the chunks that hold custom blocks, or are thought to, are worth reading: most hold none, or the data of other plugins.
      */
     private void queue(Chunk chunk) {
         World world = chunk.getWorld();
-        if (chunk.getPersistentDataContainer().isEmpty() && !Boolean.TRUE.equals(this.registry.get(registryKey(world, chunk.getX(), chunk.getZ())))) {
-            return;
+        if (ChunkData.holdsBlocks(chunk.getPersistentDataContainer())
+                || this.plugin.getIslandDecorations().holdsCustomBlocks(world.getName(), chunk.getX(), chunk.getZ())
+                || Boolean.TRUE.equals(this.registry.get(registryKey(world, chunk.getX(), chunk.getZ())))) {
+            this.tasks.add(new ChunkTask(world.getUID(), chunk.getX(), chunk.getZ(), false));
         }
-        this.tasks.add(new ChunkTask(world.getUID(), chunk.getX(), chunk.getZ(), false));
     }
 
     // ---------- Every tick ----------
 
-    private synchronized void tick() {
-        long begun = System.nanoTime();
-        // every player gets what all the blocks send him at this tick in one go
-        this.nms.gather();
-        try {
-            advance(begun);
-        } finally {
-            this.nms.release();
-        }
-        long spent = System.nanoTime() - begun;
-        this.tickNanos += spent;
-        this.tickMost = Math.max(this.tickMost, spent);
-        this.tickCount++;
-    }
-
-    private void advance(long begun) {
-        long deadline = begun + SCAN_BUDGET_NANOS;
-        ChunkTask task;
-        while ((task = this.tasks.poll()) != null) {
-            World world = Bukkit.getWorld(task.world());
-            if (world != null) {
+    private void tick() {
+        Costs.nextTick();
+        synchronized (this) {
+            long begun = System.nanoTime();
+            // every player gets what all the blocks send him at this tick in one go
+            this.nms.gather();
+            try {
+                advance();
+            } finally {
+                long costs = Costs.begin();
                 try {
-                    if (task.unload()) {
-                        unload(world, task.x(), task.z());
-                    } else if (!scan(world, task.x(), task.z(), deadline)) {
-                        // out of time in the middle of the chunk: the rest of its blocks wait for the next tick
-                        this.tasks.add(task);
-                    }
-                } catch (RuntimeException e) {
-                    this.plugin.getLogger().log(Level.WARNING, "Could not read the custom blocks of chunk " + task.x() + " " + task.z() + " in " + world.getName(), e);
+                    this.nms.release();
+                } finally {
+                    Costs.end(Costs.Part.SENDING, costs);
                 }
             }
-            if (System.nanoTime() > deadline) {
-                break;
-            }
+            long spent = System.nanoTime() - begun;
+            this.tickNanos += spent;
+            this.tickMost = Math.max(this.tickMost, spent);
+            this.tickCount++;
         }
-        if (this.tasks.isEmpty()) {
-            readAhead();
+        if (!this.reloads.isEmpty()) {
+            endReloads();
+        }
+    }
+
+    private void advance() {
+        if (!this.finished.isEmpty()) {
+            long costs = Costs.begin();
+            takeFinished();
+            Costs.end(Costs.Part.ARRIVALS, costs);
+        }
+        if (!this.tasks.isEmpty() || !this.conversions.isEmpty()) {
+            long costs = Costs.begin();
+            takeChunks();
+            convert();
+            Costs.end(Costs.Part.CHUNKS, costs);
         }
 
         this.tick++;
+        long frames = Costs.begin();
         // before the frames: a frame that moves the parts turned towards a player goes to him from its first tick
         attend();
         long animating = System.nanoTime();
@@ -2780,29 +2742,85 @@ public final class DisplayRenderer implements Listener {
         }
         long animated = System.nanoTime();
         this.animateNanos += animated - animating;
-        if (this.tick % MODEL_RETRY_PERIOD == 0 && !this.retryChunks.isEmpty()) {
-            this.tasks.addAll(this.retryChunks);
-            this.retryChunks.clear();
-        }
-        if (this.tick % VIEWER_PERIOD == 0) {
-            for (Player player : Bukkit.getOnlinePlayers()) {
-                try {
-                    update(player);
-                } catch (RuntimeException | LinkageError e) {
-                    // the other players still get the blocks around them; said once, it would come back
-                    if (this.reportedModels.add("update " + e)) {
-                        this.plugin.getLogger().log(Level.WARNING, "Could not send " + player.getName() + " the custom blocks around him", e);
-                    }
+        Costs.end(Costs.Part.FRAMES, frames);
+        if (this.tick % MODEL_RETRY_PERIOD == 0 && !this.waiting.isEmpty()) {
+            // what could not be read may be now
+            for (String name : List.copyOf(this.waiting.keySet())) {
+                if (!isUnavailable(name)) {
+                    request(name, ModelReader.AHEAD);
                 }
             }
-            this.placesNanos += System.nanoTime() - animated;
         }
-        if (this.anyConditional && this.tick % VISIBILITY_PERIOD == 0) {
-            recheck();
+        long places = Costs.begin();
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            if (Math.floorMod(this.tick + player.getEntityId(), VIEWER_PERIOD) != 0) {
+                // they share out the ticks of the period
+                continue;
+            }
+            try {
+                update(player);
+            } catch (RuntimeException | LinkageError e) {
+                // the other players still get the blocks around them; said once, it would come back
+                if (this.reportedModels.add("update " + e)) {
+                    this.plugin.getLogger().log(Level.WARNING, "Could not send " + player.getName() + " the custom blocks around him", e);
+                }
+            }
+        }
+        this.placesNanos += System.nanoTime() - animated;
+        Costs.end(Costs.Part.PLAYERS, places);
+        if (this.anyConditional) {
+            long costs = Costs.begin();
+            for (Viewer viewer : this.viewers.values()) {
+                if (Math.floorMod(this.tick + viewer.turn, VISIBILITY_PERIOD) == 0) {
+                    recheck(viewer);
+                }
+            }
+            Costs.end(Costs.Part.VISIBLE_IF, costs);
         }
         if (this.tick % REGISTRY_SAVE_PERIOD == 0 && (this.registryDirty || this.plugin.getIslandDecorations() != null && this.plugin.getIslandDecorations().isDirty())) {
             this.registryDirty = false;
             saveRegistry(false);
+        }
+    }
+
+    /**
+     * Puts in service what the workers were done with when the tick began.
+     */
+    private void takeFinished() {
+        for (int left = this.finished.size(); left > 0; left--) {
+            Runnable arrival = this.finished.poll();
+            if (arrival == null) {
+                return;
+            }
+            try {
+                arrival.run();
+            } catch (RuntimeException | LinkageError e) {
+                this.plugin.getLogger().log(Level.WARNING, "Could not show custom blocks", e);
+            }
+        }
+    }
+
+    /**
+     * Looks at the chunks that loaded and unloaded since the last tick, and at those that waited for a model.
+     */
+    private void takeChunks() {
+        Set<ChunkTask> looked = new HashSet<>();
+        ChunkTask task;
+        while ((task = this.tasks.poll()) != null) {
+            World world = Bukkit.getWorld(task.world());
+            if (world == null) {
+                continue;
+            }
+            try {
+                if (task.unload()) {
+                    unload(world, task.x(), task.z());
+                    looked.remove(new ChunkTask(task.world(), task.x(), task.z(), false));
+                } else if (looked.add(task)) {
+                    look(world, task.x(), task.z());
+                }
+            } catch (RuntimeException e) {
+                this.plugin.getLogger().log(Level.WARNING, "Could not read the custom blocks of chunk " + task.x() + " " + task.z() + " in " + world.getName(), e);
+            }
         }
     }
 
@@ -2820,59 +2838,245 @@ public final class DisplayRenderer implements Listener {
     }
 
     /**
-     * Reads the custom blocks of a loaded chunk. It waits for the entities of the chunk: the blocks placed with real
-     * display entities are recognised by them.
-     * <p>
-     * Reading a model for the first time and converting a block take time: a chunk holding many of them is read
-     * over several ticks.
-     *
-     * @param deadline the time after which the reading stops, as given by {@link System#nanoTime()}
-     * @return false when blocks of the chunk are left to read
+     * A click box that stands in no world, to run beforehand what is done of those of the chunks (see
+     * {@link me.general_breddok.blockdisplaycreator.util.Rehearsal}): null on a server where none can be made.
      */
-    private boolean scan(World world, int chunkX, int chunkZ, long deadline) {
+    @Nullable
+    public Interaction clickBoxOfNoWorld(String hoverName) {
+        return this.nms.canMake() && this.nms.make("minecraft:interaction", this.nms.readNbt("{CustomName:\"" + hoverName + "\"}")) instanceof Interaction box ? box : null;
+    }
+
+    /**
+     * A chunk past the border of any world: what is counted of it is that of none.
+     */
+    private static final int NOWHERE = 2_000_000;
+
+    /**
+     * Hands the workers the data of a chunk that stands nowhere, as those of the chunks that load, to run it beforehand.
+     *
+     * @param chunk data that holds no custom block: nothing is noted of it
+     */
+    public void rehearse(PersistentDataContainer chunk) {
+        World world = Bukkit.getWorlds().get(0);
+        Set<ChunkTask> looked = new HashSet<>();
+        looked.add(new ChunkTask(world.getUID(), NOWHERE, NOWHERE, false));
+        hand(world, NOWHERE, NOWHERE, chunk, Set.of());
+    }
+
+    /**
+     * Checks conditions as those of a {@code display.visible-if} are, to run it beforehand.
+     *
+     * @param text a different one each time: what a text reads as is kept
+     */
+    public void rehearse(String text) {
+        if (this.plugin.getDependentPluginsManager().isPlaceholderApiAvailable()) {
+            me.clip.placeholderapi.PlaceholderAPI.setPlaceholders(null, "%rehearsal_" + text + "%");
+        }
+        Condition.parse(text + " == é").test(java.util.function.UnaryOperator.identity());
+    }
+
+    /**
+     * Has a worker prepare the custom blocks of a loaded chunk, from a copy of its data: they come back at the next tick, ready to be
+     * shown. It waits for the entities of the chunk: the blocks placed with real display entities are recognised by them.
+     */
+    private void look(World world, int chunkX, int chunkZ) {
         if (!world.isChunkLoaded(chunkX, chunkZ)) {
-            return true;
+            return;
         }
         Chunk chunk = world.getChunkAt(chunkX, chunkZ);
         if (!chunk.isEntitiesLoaded()) {
-            return true;
+            // asked again once they are
+            return;
         }
         if (Boolean.TRUE.equals(this.registry.get(registryKey(world, chunkX, chunkZ)))) {
             wipe(chunk);
-            return true;
+            return;
         }
-        Set<Block> blocks = CustomBlockData.getBlocksWithCustomData(this.plugin, chunk);
-        if (blocks.isEmpty()) {
-            return true;
+        PersistentDataContainer data = chunk.getPersistentDataContainer();
+        if (data.isEmpty()) {
+            return;
         }
+        Map<Long, List<PlacedDisplay>> chunks = this.index.get(world.getUID());
+        List<PlacedDisplay> list = chunks == null ? null : chunks.get(chunkKey(chunkX, chunkZ));
+        Set<Long> shown = new HashSet<>();
+        if (list != null) {
+            list.forEach(placed -> shown.add(blockKey(placed.x, placed.y, placed.z)));
+        }
+        hand(world, chunkX, chunkZ, data, shown);
+    }
+
+    private void hand(World world, int chunkX, int chunkZ, PersistentDataContainer data, Set<Long> shown) {
+        IslandDecorations decorations = this.plugin.getIslandDecorations();
+        DecorationTally before = decorations.tally(world, chunkX, chunkZ);
+        PersistentDataContainer copy = ChunkData.copy(data);
+        int minY = world.getMinHeight();
+        int maxY = world.getMaxHeight();
+        this.reader.execute(ModelReader.AT_ONCE, () -> {
+            List<StoredBlock> stored = ChunkData.read(copy, chunkX, chunkZ, minY, maxY, (at, e) ->
+                    this.plugin.getLogger().log(Level.WARNING, "Could not read the custom block at " + at + " in " + world.getName(), e));
+            if (!decorations.counted(world, chunkX, chunkZ, before, DecorationTally.of(stored.stream().map(StoredBlock::name).filter(Objects::nonNull).toList()))) {
+                this.tasks.add(new ChunkTask(world.getUID(), chunkX, chunkZ, false));
+            }
+            Content content = prepare(world, chunkX, chunkZ, stored, shown);
+            if (!content.ready().isEmpty() || !content.others().isEmpty()) {
+                this.finished.add(() -> place(content));
+            }
+        });
+    }
+
+    /**
+     * Prepares the custom blocks of a chunk, but those already shown: how each one stands, and what it is sent.
+     * One whose model is not in service has it read, and the chunk is looked at again once it is. Done by a worker.
+     */
+    private Content prepare(World world, int chunkX, int chunkZ, List<StoredBlock> stored, Set<Long> shown) {
+        Content content = new Content(world, chunkX, chunkZ, new ArrayList<>(), new ArrayList<>());
+        for (StoredBlock block : stored) {
+            if (block.name() == null || block.displays() == null || block.rotation() == null || block.ownCommands()
+                    || shown.contains(blockKey(block.x(), block.y(), block.z()))) {
+                continue;
+            }
+            if (block.displays().length > 0 || !isActive()) {
+                content.others().add(block);
+                continue;
+            }
+            DisplayModel model = this.models.get(block.name());
+            if (model == null) {
+                synchronized (this) {
+                    model = this.models.get(block.name());
+                    if (model == null) {
+                        awaits(block.name(), new ChunkTask(world.getUID(), chunkX, chunkZ, false));
+                        continue;
+                    }
+                }
+            }
+            PlacedDisplay placed = new PlacedDisplay(world, block.x(), block.y(), block.z(), block.name(), block.rotation());
+            placed.stored = block;
+            placed.model = model;
+            placed.placement(block.render());
+            placed.shiftText(block.shift());
+            placed.settings = BlockSettings.read(block.settings());
+            placed.bind(model, this.nms);
+            if (placed.stance == null) {
+                placed.stance = model.stance(placed, this.nms);
+            }
+            content.ready().add(placed);
+        }
+        return content;
+    }
+
+    /**
+     * Shows the custom blocks of a chunk a worker prepared, those that still stand there and that nothing showed meanwhile.
+     */
+    private void place(Content content) {
+        World world = content.world();
+        int chunkX = content.x();
+        int chunkZ = content.z();
+        if (Bukkit.getWorld(world.getUID()) != world || !world.isChunkLoaded(chunkX, chunkZ)) {
+            return;
+        }
+        boolean active = isActive();
+        PersistentDataContainer data = world.getChunkAt(chunkX, chunkZ).getPersistentDataContainer();
         Map<Long, List<PlacedDisplay>> chunks = chunks(world);
         long key = chunkKey(chunkX, chunkZ);
         List<PlacedDisplay> list = chunks.get(key);
         if (list == null) {
-            list = new ArrayList<>();
+            list = new ArrayList<>(content.ready().size());
         }
-        boolean complete = true;
-        for (Block block : blocks) {
-            if (!isIndexed(list, block)) {
-                int shown = list.size();
-                read(block, chunk, list);
-                // only a block that got shown counts: the ones left as they are cost nothing and are met again
-                if (list.size() > shown && System.nanoTime() > deadline) {
-                    complete = false;
-                    break;
-                }
+        boolean again = false;
+        for (PlacedDisplay placed : content.ready()) {
+            if (isIndexed(list, placed.x, placed.y, placed.z) || !ChunkData.has(data, placed.x, placed.y, placed.z)) {
+                // placed again, or broken, since its data was copied
+                continue;
+            }
+            DisplayModel now = active ? this.models.get(placed.modelName) : null;
+            if (now == null || now.elements != placed.model.elements) {
+                // its file was read again since
+                again = true;
+                continue;
+            }
+            if (now != placed.model) {
+                // its animations were smoothed since
+                placed.rebindAnimations(now);
+                stand(placed);
+            }
+            if (placed.settings != null) {
+                this.farthest = Math.max(this.farthest, placed.settings.viewDistance);
+            }
+            checkHitbox(placed);
+            list.add(placed);
+            show(placed);
+        }
+        ChunkTask task = new ChunkTask(world.getUID(), chunkX, chunkZ, false);
+        for (StoredBlock block : content.others()) {
+            if (isIndexed(list, block.x(), block.y(), block.z()) || !ChunkData.has(data, block.x(), block.y(), block.z())) {
+                continue;
+            }
+            if (block.displays().length > 0 == active) {
+                // it has display entities and is to have none, or the other way round
+                this.conversions.add(new Conversion(world, block.x(), block.y(), block.z()));
+            } else {
+                // packet display was turned on or off since
+                again = true;
             }
         }
         if (!list.isEmpty()) {
             chunks.put(key, list);
             register(world, chunkX, chunkZ);
         }
-        return complete;
+        if (again) {
+            this.tasks.add(task);
+        }
     }
 
-    private static boolean isIndexed(List<PlacedDisplay> list, Block block) {
+    /**
+     * Notes that a chunk holds a block whose model is not in service: it is looked at again once it is.
+     */
+    private void awaits(String name, ChunkTask chunk) {
+        this.waiting.computeIfAbsent(name, k -> new HashSet<>()).add(chunk);
+        if (!isUnavailable(name)) {
+            request(name, ModelReader.AT_ONCE);
+        }
+    }
+
+    /**
+     * Goes on with the blocks whose display entities have to be removed from the world, or summoned again in it.
+     */
+    private void convert() {
+        long end = System.nanoTime() + CONVERSION_NANOS;
+        Conversion next;
+        while ((next = this.conversions.poll()) != null) {
+            World world = next.world();
+            int chunkX = next.x() >> 4;
+            int chunkZ = next.z() >> 4;
+            Chunk chunk = Bukkit.getWorld(world.getUID()) == world && world.isChunkLoaded(chunkX, chunkZ) ? world.getChunkAt(chunkX, chunkZ) : null;
+            if (chunk != null && chunk.isEntitiesLoaded()) {
+                Map<Long, List<PlacedDisplay>> chunks = chunks(world);
+                long key = chunkKey(chunkX, chunkZ);
+                List<PlacedDisplay> list = chunks.get(key);
+                if (list == null) {
+                    list = new ArrayList<>();
+                }
+                if (!isIndexed(list, next.x(), next.y(), next.z())) {
+                    try {
+                        read(world.getBlockAt(next.x(), next.y(), next.z()), chunk, list);
+                    } catch (RuntimeException e) {
+                        this.plugin.getLogger().log(Level.WARNING, "Could not read the custom block at " + next.x() + " " + next.y() + " " + next.z() + " in " + world.getName(), e);
+                    }
+                }
+                if (!list.isEmpty()) {
+                    chunks.put(key, list);
+                    register(world, chunkX, chunkZ);
+                }
+            }
+            if (System.nanoTime() > end) {
+                return;
+            }
+        }
+    }
+
+    private static boolean isIndexed(List<PlacedDisplay> list, int x, int y, int z) {
         for (PlacedDisplay placed : list) {
-            if (placed.x == block.getX() && placed.y == block.getY() && placed.z == block.getZ()) {
+            if (placed.x == x && placed.y == y && placed.z == z) {
                 return true;
             }
         }
@@ -2880,8 +3084,8 @@ public final class DisplayRenderer implements Listener {
     }
 
     /**
-     * Reads one custom block of a chunk whose entities are loaded, converts it if it is not shown the way the
-     * configuration asks, and starts showing it.
+     * Reads one custom block of a chunk whose entities are loaded on the server thread, converts it if it is not shown the way the
+     * configuration asks, and starts showing it: one whose data just changed, or that has display entities.
      */
     private void read(Block block, Chunk chunk, List<PlacedDisplay> list) {
         CustomBlockData data = new CustomBlockData(block, this.plugin);
@@ -2895,25 +3099,21 @@ public final class DisplayRenderer implements Listener {
         if (real && !isActive()) {
             return;
         }
-        DisplayModel model = model(name, chunk.getWorld(), chunk.getX(), chunk.getZ());
-        if (model == null) {
-            if (this.unavailableModels.getOrDefault(name, Integer.MAX_VALUE) != Integer.MAX_VALUE) {
-                this.retryChunks.add(new ChunkTask(chunk.getWorld().getUID(), chunk.getX(), chunk.getZ(), false));
-            }
-            return;
-        }
         PlacedDisplay placed = new PlacedDisplay(block.getWorld(), block.getX(), block.getY(), block.getZ(), name, rotation);
-        placed.model = model;
         placed.placement(data.get(CustomBlockKey.RENDER, PersistentDataType.STRING));
-
-        if (real) {
-            if (!convert(placed, data, displays)) {
-                return;
-            }
-        } else if (!isActive()) {
+        if (!isActive()) {
             // its real display entities are everyone's: so are its click boxes
             guardHitbox(placed, data);
             restore(placed, data);
+            return;
+        }
+        DisplayModel model = this.models.get(name);
+        if (model == null) {
+            awaits(name, new ChunkTask(chunk.getWorld().getUID(), chunk.getX(), chunk.getZ(), false));
+            return;
+        }
+        placed.model = model;
+        if (real && !convert(placed, data, displays)) {
             return;
         }
 
@@ -2925,9 +3125,46 @@ public final class DisplayRenderer implements Listener {
         refreshHitbox(placed, model, data);
 
         placed.bind(model, this.nms);
+        stand(placed);
         guardHitbox(placed, data);
         list.add(placed);
         show(placed);
+    }
+
+    /**
+     * Looks, for a block that comes back with its chunk, whether its interactions and collisions are still those its file describes, and
+     * whether they are to be hidden: most often nothing is to be done, and nothing of the block is opened to know it.
+     */
+    private void checkHitbox(PlacedDisplay placed) {
+        StoredBlock stored = placed.stored;
+        placed.stored = null;
+        boolean collides = placed.settings == null || placed.settings.keepsCollisions();
+        if (!placed.model.hitboxSignature.equals(stored.hitbox()) || collides && isMissing(stored.collisions(), placed.model.collisions)
+                || placed.isShifted() && !BDCCustomBlockService.HITBOX_LAYOUT_VERSION.equals(stored.layout())) {
+            CustomBlockData data = new CustomBlockData(placed.world.getBlockAt(placed.x, placed.y, placed.z), this.plugin);
+            refreshHitbox(placed, placed.model, data);
+            guardHitbox(placed, data);
+        } else if (placed.model.conditional() || stored.hidden()) {
+            guardHitbox(placed, stored.interactions(), stored.collisions(), stored.hidden(), null);
+        }
+    }
+
+    /**
+     * Whether some of the collisions of a block are not in the world: gone, or in a chunk that is not loaded.
+     */
+    private static boolean isMissing(UUID[] collisions, int expected) {
+        if (expected == 0) {
+            return false;
+        }
+        if (collisions.length < expected) {
+            return true;
+        }
+        for (UUID collision : collisions) {
+            if (Bukkit.getEntity(collision) == null) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -2936,7 +3173,8 @@ public final class DisplayRenderer implements Listener {
      */
     private void refreshHitbox(PlacedDisplay placed, DisplayModel model, CustomBlockData data) {
         if (this.plugin.getCustomBlockService() instanceof BDCCustomBlockService service
-                && (!model.hitboxSignature.equals(data.get(CustomBlockKey.HITBOX, PersistentDataType.STRING)) || service.hasLostCollision(placed.base()))
+                && (!model.hitboxSignature.equals(data.get(CustomBlockKey.HITBOX, PersistentDataType.STRING))
+                || service.hasLostCollision(data, definition(placed.modelName), placed.base()))
                 && service.refreshHitbox(data, placed.base())) {
             // the new entities stand around the placement: they go where the block was moved
             placed.resetHitboxShift();
@@ -3036,12 +3274,7 @@ public final class DisplayRenderer implements Listener {
             list.forEach(this::hide);
         }
         unregister(chunk.getWorld(), chunk.getX(), chunk.getZ());
-        for (Block block : CustomBlockData.getBlocksWithCustomData(this.plugin, chunk)) {
-            CustomBlockData data = new CustomBlockData(block, this.plugin);
-            if (data.has(CustomBlockKey.NAME)) {
-                data.clear();
-            }
-        }
+        ChunkData.clear(chunk.getPersistentDataContainer());
         IslandDecorations decorations = this.plugin.getIslandDecorations();
         if (decorations != null) {
             decorations.cleared(chunk.getWorld(), chunk.getX(), chunk.getZ());
@@ -3051,64 +3284,362 @@ public final class DisplayRenderer implements Listener {
     // ---------- Models ----------
 
     /**
-     * The model of a custom block, read from its file the first time it is needed.
-     *
-     * @return null when the block has no file, keeps its display entities in its item, or summons nothing
+     * Whether a model that could not be read is not worth trying again yet.
      */
-    @Nullable
-    private DisplayModel model(String name, World world, int chunkX, int chunkZ) {
-        DisplayModel model = this.models.get(name);
-        if (model != null) {
-            return model;
-        }
-        if (world == null || this.tick < this.unavailableModels.getOrDefault(name, 0)) {
-            return null;
-        }
+    private boolean isUnavailable(String name) {
+        return this.tick < this.unavailableModels.getOrDefault(name, 0);
+    }
+
+    /**
+     * What the model of a custom block is to be read from, null when there is nothing to read: no file of that name, or one whose blocks
+     * keep the display entities of the item they were placed with.
+     */
+    private ModelReader.@Nullable Source source(String name) {
         // the definition held by the storage and the text of its commands: a copy would be written out as text again
         BDCCustomBlockConfigStorage storage = this.plugin.getCustomBlockService().getStorage() instanceof BDCCustomBlockConfigStorage config ? config : null;
-        AbstractCustomBlock definition = storage != null ? storage.peek(name) : this.plugin.getCustomBlockService().getStorage().getAbstractCustomBlock(name);
-        List<String[]> summonTexts = storage == null ? null : storage.getSummonTexts().get(name);
+        AbstractCustomBlock definition = definition(name);
         if (definition == null) {
             this.unavailableModels.put(name, this.tick + MODEL_RETRY_PERIOD);
             return null;
         }
         if ("item".equals(definition.getSaveSystem())) {
-            // its display entities are those of the item it was placed with
             this.unavailableModels.put(name, Integer.MAX_VALUE);
             return null;
         }
-        List<String> problems = new ArrayList<>();
+        return new ModelReader.Source(name, definition, storage == null ? null : storage.getSummonTexts().get(name), file(name), this.options);
+    }
+
+    /**
+     * Has a worker read a model, unless one already does or is about to. It is put in service at a later tick.
+     *
+     * @param urgency one of those of {@link ModelReader}
+     * @return null when there is nothing to read
+     */
+    private ModelReader.@Nullable Task request(String name, int urgency) {
+        ModelReader.Task task = this.reading.get(name);
+        if (task != null) {
+            if (urgency == ModelReader.AT_ONCE) {
+                this.reader.hurry(task);
+            }
+            return task;
+        }
+        ModelReader.Source source = source(name);
+        if (source == null) {
+            return null;
+        }
+        task = this.reader.task(source, this::arrived);
+        this.reading.put(name, task);
+        if (urgency != ModelReader.BY_CALLER) {
+            this.reader.execute(urgency, task);
+        }
+        return task;
+    }
+
+    /**
+     * The model of a custom block for who cannot wait, a plugin that asks for it or a placement: read here when no worker has yet. The
+     * other threads are not kept waiting meanwhile.
+     *
+     * @param again whether one that could not be read is worth another try
+     * @return null when it cannot be read
+     */
+    @Nullable
+    private DisplayModel readNow(@Nullable String name, boolean again) {
+        if (name == null) {
+            return null;
+        }
+        ModelReader.Task task;
+        synchronized (this) {
+            task = this.reading.get(name);
+            if (task == null) {
+                DisplayModel model = this.models.get(name);
+                if (model != null && (this.reloads.isEmpty() || unchanged(name))) {
+                    return model;
+                }
+                if (again && this.unavailableModels.getOrDefault(name, 0) != Integer.MAX_VALUE) {
+                    this.unavailableModels.remove(name);
+                }
+                task = isUnavailable(name) ? null : request(name, ModelReader.BY_CALLER);
+                if (task == null) {
+                    return null;
+                }
+            }
+        }
+        long costs = Costs.begin();
         try {
-            model = DisplayModel.read(this.nms, definition, summonTexts, world, chunkX, chunkZ, animationSection(name), lookAt(name), section(name, "root-motion"),
-                    this.nms.canAnimate() ? section(name, "spin") : null,
-                    viewDistance(name), viewHeight(name, "display.view-above"), viewHeight(name, "display.view-below"), visibleIf(name, problems), problems);
-        } catch (RuntimeException e) {
+            task.now();
+        } finally {
+            Costs.end(Costs.Part.MODELS, costs);
+        }
+        synchronized (this) {
+            accept(task);
+            return this.models.get(name);
+        }
+    }
+
+    /**
+     * A model has been read, told on the thread that read it: one that nothing is shown with yet is put in service there, the server thread
+     * has nothing to do with it.
+     */
+    private void arrived(ModelReader.Task task) {
+        if (task.now().model() != null) {
+            synchronized (this) {
+                if (!this.models.containsKey(task.source.name())) {
+                    accept(task);
+                    return;
+                }
+            }
+        }
+        this.finished.add(() -> accept(task));
+    }
+
+    /**
+     * Puts in service a model that has been read, unless it was already or its file was read again since.
+     */
+    private void accept(ModelReader.Task task) {
+        String name = task.source.name();
+        if (!this.reading.remove(name, task)) {
+            return;
+        }
+        ModelReader.Reading read = task.now();
+        if (read.inWorld()) {
+            Chunk chunk = this.nms.inCommand() && !this.nms.canRunCommandsNow() ? null : chunkToReadIn(name);
+            if (chunk == null) {
+                // no chunk is loaded, or a command runs that cannot be set aside on this server: a little later
+                this.reading.put(name, task);
+                if (this.plugin.isEnabled()) {
+                    Bukkit.getScheduler().runTaskLater(this.plugin, () -> {
+                        synchronized (this) {
+                            accept(task);
+                        }
+                    }, 5L);
+                }
+                return;
+            }
+            long costs = Costs.begin();
+            try {
+                read = this.reader.readInWorld(task.source, chunk);
+            } finally {
+                Costs.end(Costs.Part.MODELS, costs);
+            }
+        }
+        DisplayModel model = read.model();
+        if (model == null) {
             if (this.reportedModels.add(name)) {
-                this.plugin.getLogger().log(Level.WARNING, "Could not read the display entities of the custom block " + name, e);
+                if (read.failure() != null) {
+                    this.plugin.getLogger().log(Level.WARNING, "Could not read the display entities of the custom block " + name, read.failure());
+                } else {
+                    this.plugin.getLogger().warning("The summon commands of the custom block " + name + " created no display entity" + read.nothing());
+                }
             }
             this.unavailableModels.put(name, this.tick + MODEL_RETRY_PERIOD);
-            return null;
+            withdraw(name);
+            return;
         }
-        if (model.elements.isEmpty()) {
-            if (this.reportedModels.add(name)) {
-                this.plugin.getLogger().warning("The summon commands of the custom block " + name + " created no display entity in " + world.getName());
-            }
-            this.unavailableModels.put(name, this.tick + MODEL_RETRY_PERIOD);
-            return null;
-        }
-        for (String problem : problems) {
+        for (String problem : read.problems()) {
             this.plugin.getLogger().warning("Custom block " + name + ", " + problem);
         }
         this.unavailableModels.remove(name);
-        model = lightened(name, model);
-        this.models.put(name, model);
-        String print = print(name);
-        if (print != null) {
+        String print = task.source.print();
+        if (print == null) {
+            this.modelPrints.remove(name);
+        } else {
             this.modelPrints.put(name, print);
         }
         // the blocks of this model are shown as they are added
         counted(model);
-        return model;
+        if (this.models.put(name, model) == null) {
+            renewed(name);
+        } else {
+            renew(name, model);
+        }
+        Set<ChunkTask> chunks = this.waiting.remove(name);
+        if (chunks != null) {
+            this.tasks.addAll(chunks);
+        }
+        DisplayModel written = read.written();
+        this.reader.smooth(name, read, lighter -> this.finished.add(() -> lighten(name, written, lighter)));
+    }
+
+    /**
+     * A loaded chunk to read in the world a model that cannot be read otherwise: one that waits for it, else any.
+     */
+    @Nullable
+    private Chunk chunkToReadIn(String name) {
+        for (ChunkTask task : this.waiting.getOrDefault(name, Set.of())) {
+            World world = Bukkit.getWorld(task.world());
+            if (world != null && world.isChunkLoaded(task.x(), task.z()) && world.getChunkAt(task.x(), task.z()).isEntitiesLoaded()) {
+                return world.getChunkAt(task.x(), task.z());
+            }
+        }
+        return someLoadedChunk();
+    }
+
+    /**
+     * A model goes, its file gone or drawing nothing any more: the blocks and the models shown with it do too. The blocks come back
+     * once their file draws something again.
+     */
+    private void withdraw(String name) {
+        renewed(name);
+        this.modelPrints.remove(name);
+        if (this.models.remove(name) == null) {
+            return;
+        }
+        for (Map.Entry<UUID, Map<Long, List<PlacedDisplay>>> world : this.index.entrySet()) {
+            for (Iterator<List<PlacedDisplay>> lists = world.getValue().values().iterator(); lists.hasNext(); ) {
+                List<PlacedDisplay> list = lists.next();
+                for (Iterator<PlacedDisplay> iterator = list.iterator(); iterator.hasNext(); ) {
+                    PlacedDisplay placed = iterator.next();
+                    if (placed.modelName.equals(name)) {
+                        iterator.remove();
+                        hide(placed);
+                        this.playing.remove(placed);
+                        this.waiting.computeIfAbsent(name, k -> new HashSet<>()).add(new ChunkTask(world.getKey(), placed.chunkX(), placed.chunkZ(), false));
+                    }
+                }
+                if (list.isEmpty()) {
+                    lists.remove();
+                }
+            }
+        }
+        for (Map<Long, List<PlacedDisplay>> chunks : this.shownModels.values()) {
+            for (Iterator<List<PlacedDisplay>> lists = chunks.values().iterator(); lists.hasNext(); ) {
+                List<PlacedDisplay> list = lists.next();
+                for (Iterator<PlacedDisplay> iterator = list.iterator(); iterator.hasNext(); ) {
+                    PlacedDisplay placed = iterator.next();
+                    if (placed.modelName.equals(name)) {
+                        iterator.remove();
+                        drop(placed);
+                    }
+                }
+                if (list.isEmpty()) {
+                    lists.remove();
+                }
+            }
+        }
+    }
+
+    /**
+     * Gives the blocks and the models shown from a file the model it now has, once a worker has worked out what they are sent: until then
+     * they stay as they are.
+     */
+    private void renew(String name, DisplayModel model) {
+        Map<Stance.Way, PlacedDisplay> ways = new HashMap<>();
+        for (PlacedDisplay placed : drawnFrom(name)) {
+            PlacedDisplay twin = placed.twin(model);
+            ways.putIfAbsent(twin.way(), twin);
+        }
+        if (ways.isEmpty()) {
+            renewed(name);
+            return;
+        }
+        this.reader.execute(ModelReader.AT_ONCE, () -> {
+            List<Stance> stances = new ArrayList<>(ways.size());
+            ways.values().forEach(twin -> stances.add(model.stance(twin, this.nms)));
+            this.finished.add(() -> {
+                replace(name, model);
+                // kept until the blocks hold them
+                Reference.reachabilityFence(stances);
+            });
+        });
+    }
+
+    /**
+     * The blocks and the models of other plugins shown from a file.
+     */
+    private List<PlacedDisplay> drawnFrom(String name) {
+        List<PlacedDisplay> drawn = new ArrayList<>();
+        for (Map<Long, List<PlacedDisplay>> chunks : allChunks()) {
+            for (List<PlacedDisplay> list : chunks.values()) {
+                for (PlacedDisplay placed : list) {
+                    if (placed.modelName.equals(name)) {
+                        drawn.add(placed);
+                    }
+                }
+            }
+        }
+        return drawn;
+    }
+
+    private void replace(String name, DisplayModel model) {
+        DisplayModel now = this.models.get(name);
+        if (now == null || now.elements != model.elements) {
+            // gone or read again since: what comes of that is on its way
+            return;
+        }
+        for (PlacedDisplay placed : drawnFrom(name)) {
+            if (placed.model.elements != now.elements) {
+                replace(placed, now);
+            }
+        }
+        renewed(name);
+    }
+
+    /**
+     * Shows a block, or a model shown for another plugin, with another model: those who see it are sent the new entities with word that
+     * the old ones go, in the same frame. What was played for players on it is dropped.
+     */
+    private void replace(PlacedDisplay placed, DisplayModel model) {
+        List<Viewer> viewers = leave(placed);
+        int[] before = placed.allIds;
+        this.playing.remove(placed);
+        CustomBlockData data = null;
+        if (placed.shownFor == null) {
+            data = new CustomBlockData(placed.world.getBlockAt(placed.x, placed.y, placed.z), this.plugin);
+            refreshHitbox(placed, model, data);
+        }
+        placed.bind(model, this.nms);
+        stand(placed);
+        if (data != null) {
+            // a visible-if added, changed or removed applies to the blocks already placed
+            guardHitbox(placed, data);
+        }
+        for (Viewer viewer : viewers) {
+            if (!viewer.player.isOnline()) {
+                continue;
+            }
+            if (placed.world.getUID().equals(viewer.world) && inRange(viewer, placed, HEIGHT_MARGIN)) {
+                reach(viewer, placed);
+            }
+            if (!viewer.shown.contains(placed)) {
+                // he is sent it no more: it is seen from less far now, or by others than him
+                this.nms.send(viewer.player, this.nms.removePacket(before));
+                unsent(viewer, placed, before);
+            }
+        }
+        if (placed.shownFor == null) {
+            show(placed);
+        } else {
+            showModel(placed);
+        }
+    }
+
+    /**
+     * The blocks of a model are as its file says: a reload no longer waits for them.
+     */
+    private void renewed(String name) {
+        for (Reload reload : this.reloads) {
+            reload.left().remove(name);
+        }
+    }
+
+    /**
+     * Has a worker work out what a block is sent when it stands as no other of its model does: until then, it works out each thing it is
+     * sent on the server thread.
+     */
+    private void stand(PlacedDisplay placed) {
+        if (placed.stance != null) {
+            return;
+        }
+        DisplayModel model = placed.model;
+        PlacedDisplay twin = placed.twin(model);
+        this.reader.execute(ModelReader.AT_ONCE, () -> {
+            Stance stance = model.stance(twin, this.nms);
+            this.finished.add(() -> {
+                if (placed.stance == null && placed.model == model && placed.way().equals(stance.way)) {
+                    placed.stance = stance;
+                }
+            });
+        });
     }
 
     /**
@@ -3130,16 +3661,6 @@ public final class DisplayRenderer implements Listener {
         }
     }
 
-    /**
-     * The {@code display.visible-if} of the file of a custom block: empty when it has none.
-     *
-     * @param problems receives the lines that are not conditions
-     */
-    private List<Condition> visibleIf(String name, List<String> problems) {
-        CustomBlockConfigurationFile file = file(name);
-        return file == null ? List.of() : Condition.readAll(file.get(VISIBLE_IF), VISIBLE_IF, problems);
-    }
-
     @Nullable
     private CustomBlockConfigurationFile file(String name) {
         if (this.plugin.getCustomBlockService().getStorage() instanceof BDCCustomBlockConfigStorage storage
@@ -3150,236 +3671,53 @@ public final class DisplayRenderer implements Listener {
     }
 
     /**
-     * The {@code display.view-distance} of the file of a custom block, in blocks, or 0 when it has none.
+     * Puts in service the model whose animations have just been smoothed. A block playing an animation started by a click, its placement
+     * or a command takes it once that one has ended: its frames are counted by their place.
+     *
+     * @param written the model as it was read
      */
-    private int viewDistance(String name) {
-        if (this.plugin.getCustomBlockService().getStorage() instanceof BDCCustomBlockConfigStorage storage
-                && storage.getCustomBlockRepository() != null) {
-            CustomBlockConfigurationFile file = storage.getCustomBlockRepository().getFile(name);
-            if (file != null) {
-                try {
-                    return Math.round(me.general_breddok.blockdisplaycreator.file.config.loader.CustomBlockYamlFile.viewDistance(file.get("display.view-distance")));
-                } catch (IllegalArgumentException e) {
-                    // the block itself does not load with it
-                    return 0;
-                }
-            }
-        }
-        return 0;
-    }
-
-    /**
-     * The {@code display.view-above} or {@code display.view-below} of the file of a custom block, in blocks, or -1 when
-     * it has none.
-     */
-    private int viewHeight(String name, String path) {
-        if (this.plugin.getCustomBlockService().getStorage() instanceof BDCCustomBlockConfigStorage storage
-                && storage.getCustomBlockRepository() != null) {
-            CustomBlockConfigurationFile file = storage.getCustomBlockRepository().getFile(name);
-            if (file != null) {
-                try {
-                    return me.general_breddok.blockdisplaycreator.file.config.loader.CustomBlockYamlFile.viewHeight(file.get(path));
-                } catch (IllegalArgumentException e) {
-                    // the block itself does not load with it
-                    return -1;
-                }
-            }
-        }
-        return -1;
-    }
-
-    /**
-     * The {@code animations} section of the file of a custom block, if it has one and this server can play it.
-     */
-    @Nullable
-    private ConfigurationSection animationSection(String name) {
-        if (this.nms.canAnimate()
-                && this.plugin.getCustomBlockService().getStorage() instanceof BDCCustomBlockConfigStorage storage
-                && storage.getCustomBlockRepository() != null) {
-            CustomBlockConfigurationFile file = storage.getCustomBlockRepository().getFile(name);
-            if (file != null && file.get("animations") instanceof ConfigurationSection section) {
-                return section;
-            }
-        }
-        return null;
-    }
-
-    /**
-     * The {@code look-at} section of the file of a custom block, if it has one and this server can turn its parts.
-     */
-    @Nullable
-    private ConfigurationSection lookAt(String name) {
-        return this.nms.canAnimate() ? section(name, "look-at") : null;
-    }
-
-    /**
-     * A section of the file of a custom block, if it has it.
-     */
-    @Nullable
-    private ConfigurationSection section(String name, String path) {
-        CustomBlockConfigurationFile file = file(name);
-        return file != null && file.get(path) instanceof ConfigurationSection section ? section : null;
-    }
-
-    // ---------- Lighter animations ----------
-
-    /**
-     * The model with the frames of its animations a client does not need left out, as far as they are already worked
-     * out. The others are worked out off the main thread; the blocks of the model then get them.
-     */
-    private DisplayModel lightened(String name, DisplayModel model) {
-        if (!BooleanConfigValue.ANIMATION_OPTIMISATION || model.animations.isEmpty()) {
-            return model;
-        }
-        Set<Integer> mixed = Curves.mixed(model.animations);
-        boolean rootMixed = Curves.rootMixed(model.animations);
-        List<DisplayAnimation> animations = new ArrayList<>(model.animations);
-        Map<String, String> missing = new LinkedHashMap<>();
-        boolean changed = false;
-        for (int i = 0; i < animations.size(); i++) {
-            DisplayAnimation animation = animations.get(i);
-            if (!animation.optimisable) {
-                continue;
-            }
-            String print = Curves.fingerprint(animation, model.elements, mixed, rootMixed);
-            String cached = this.optimised.get(name + '\t' + animation.name);
-            if (cached == null || !cached.startsWith(print + '\t')) {
-                missing.put(animation.name, print);
-                continue;
-            }
-            List<CurveFitter.Fit> pieces = Curves.decode(cached.substring(print.length() + 1));
-            if (pieces != null) {
-                try {
-                    animations.set(i, animation.with(pieces, model.elements, mixed, rootMixed, this.nms));
-                    changed = true;
-                } catch (RuntimeException e) {
-                    this.plugin.getLogger().log(Level.WARNING, "Could not draw the curves of the animation " + animation.name + " of the custom block " + name
-                            + ": it plays as written", e);
-                }
-            }
-        }
-        if (!missing.isEmpty() && this.optimising.add(name)) {
-            DisplayModel original = model;
-            this.optimiser.execute(() -> {
-                Map<String, String> results = new LinkedHashMap<>();
-                for (DisplayAnimation animation : original.animations) {
-                    String print = missing.get(animation.name);
-                    if (print == null) {
-                        continue;
-                    }
-                    String pieces;
-                    try {
-                        pieces = Curves.encode(Curves.fit(animation, original.elements, mixed, rootMixed));
-                    } catch (RuntimeException e) {
-                        this.plugin.getLogger().log(Level.WARNING, "Could not smooth the animation " + animation.name + " of the custom block " + name
-                                + ": it plays as written", e);
-                        pieces = "-";
-                    }
-                    results.put(name + '\t' + animation.name, print + '\t' + pieces);
-                }
-                if (this.plugin.isEnabled()) {
-                    Bukkit.getScheduler().runTask(this.plugin, () -> {
-                        this.optimised.putAll(results);
-                        this.optimisedDirty = true;
-                        this.optimising.remove(name);
-                        swapLightened(name, original, 0);
-                    });
-                }
-            });
-        }
-        return changed ? model.withAnimations(animations, this.nms) : model;
-    }
-
-    /**
-     * Gives the blocks of a model the lightened animations just worked out. A block playing an animation started by
-     * a click, its placement or a command waits for its end: its frames are counted by their place.
-     */
-    private synchronized void swapLightened(String name, DisplayModel original, int attempt) {
+    private void lighten(String name, DisplayModel written, ModelReader.Lighter lighter) {
         DisplayModel current = this.models.get(name);
-        if (current == null || current.elements != original.elements) {
-            // read again since (reload): the next reading takes the cache
+        if (current == null || current.elements != written.elements) {
+            // read again since: the next reading takes what was worked out if it still holds
             return;
         }
-        DisplayModel lighter = lightened(name, original);
-        if (lighter == original || lighter == current) {
+        this.models.put(name, lighter.model());
+        this.lightened++;
+        this.updatesBefore += lighter.before();
+        this.updatesAfter += lighter.after();
+        scheduleSummary();
+        lighten(name, lighter.model(), 0);
+    }
+
+    private void lighten(String name, DisplayModel model, int attempt) {
+        if (this.models.get(name) != model) {
             return;
         }
-        List<PlacedDisplay> blocks = new ArrayList<>();
         Set<PlacedDisplay> privately = new HashSet<>();
         this.privatePlays.values().forEach(plays -> plays.forEach(play -> privately.add(play.placed)));
-        for (Map<Long, List<PlacedDisplay>> chunks : allChunks()) {
-            for (List<PlacedDisplay> list : chunks.values()) {
-                for (PlacedDisplay placed : list) {
-                    if (placed.model != current) {
-                        continue;
-                    }
-                    boolean busy = privately.contains(placed) || !placed.privateFor.isEmpty();
-                    for (int i = 0; i < current.animations.size() && !busy; i++) {
-                        busy = current.animations.get(i).trigger != DisplayAnimation.Trigger.LOOP && placed.startedAt[i] >= 0;
-                    }
-                    if (busy) {
-                        if (attempt < 300) {
-                            Bukkit.getScheduler().runTaskLater(this.plugin, () -> swapLightened(name, original, attempt + 1), 20L);
-                        }
-                        return;
-                    }
-                    blocks.add(placed);
-                }
+        boolean busy = false;
+        for (PlacedDisplay placed : drawnFrom(name)) {
+            if (placed.model == model || placed.model.elements != model.elements) {
+                continue;
+            }
+            boolean plays = privately.contains(placed) || !placed.privateFor.isEmpty();
+            for (int i = 0; i < placed.model.animations.size() && !plays; i++) {
+                plays = placed.model.animations.get(i).trigger != DisplayAnimation.Trigger.LOOP && placed.startedAt[i] >= 0;
+            }
+            if (plays) {
+                busy = true;
+            } else {
+                placed.rebindAnimations(model);
+                stand(placed);
             }
         }
-        for (PlacedDisplay placed : blocks) {
-            placed.rebindAnimations(lighter);
-        }
-        this.models.put(name, lighter);
-        countLightened(original, lighter);
-    }
-
-    private void countLightened(DisplayModel original, DisplayModel lighter) {
-        long before = 0;
-        long after = 0;
-        for (int i = 0; i < original.animations.size(); i++) {
-            before += Curves.updates(original.animations.get(i));
-            after += Curves.updates(lighter.animations.get(i));
-        }
-        this.lightened++;
-        this.updatesBefore += before;
-        this.updatesAfter += after;
-        scheduleSummary();
-    }
-
-    private Path optimisedPath() {
-        return this.plugin.getDataFolder().toPath().resolve(OPTIMISED_FILE);
-    }
-
-    private void loadOptimised() {
-        Path path = optimisedPath();
-        if (!Files.isRegularFile(path)) {
-            return;
-        }
-        try {
-            for (String line : Files.readAllLines(path)) {
-                String[] fields = line.split("\t", 4);
-                if (fields.length == 4) {
-                    this.optimised.put(fields[0] + '\t' + fields[1], fields[2] + '\t' + fields[3]);
+        if (busy && attempt < 300 && this.plugin.isEnabled()) {
+            Bukkit.getScheduler().runTaskLater(this.plugin, () -> {
+                synchronized (this) {
+                    lighten(name, model, attempt + 1);
                 }
-            }
-        } catch (IOException e) {
-            this.plugin.getLogger().log(Level.WARNING, "Could not read " + OPTIMISED_FILE, e);
-        }
-    }
-
-    private void saveOptimised(Map<String, String> entries) {
-        Path path = optimisedPath();
-        List<String> lines = new ArrayList<>(entries.size() + 1);
-        lines.add("# Animations smoothed by BlockDisplayCreator: block, animation, fingerprint, then for each set of parts the pieces of its curve (tick:ticks). Worked out again when a file changes; safe to delete.");
-        entries.forEach((key, value) -> lines.add(key + '\t' + value));
-        try {
-            Files.createDirectories(path.getParent());
-            Path temporary = path.resolveSibling(OPTIMISED_FILE + ".tmp");
-            Files.write(temporary, lines);
-            Files.move(temporary, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-        } catch (IOException e) {
-            this.plugin.getLogger().log(Level.WARNING, "Could not write " + OPTIMISED_FILE, e);
+            }, 20L);
         }
     }
 
@@ -3449,64 +3787,78 @@ public final class DisplayRenderer implements Listener {
     }
 
     private static long blockKey(PlacedDisplay placed) {
-        return ((long) placed.x & 0x3FFFFFFL) << 38 | ((long) placed.z & 0x3FFFFFFL) << 12 | ((long) placed.y & 0xFFFL);
+        return blockKey(placed.x, placed.y, placed.z);
+    }
+
+    private static long blockKey(int x, int y, int z) {
+        return ((long) x & 0x3FFFFFFL) << 38 | ((long) z & 0x3FFFFFFL) << 12 | ((long) y & 0xFFFL);
     }
 
     /**
-     * Notes the ids a block is sent to a client with; ids sent earlier for the same block, under another binding
-     * (a reload, a chunk read again), are removed first: the client may still draw them.
+     * Notes the ids a block is sent to a client with. Ids sent earlier for the same block, under another binding (a reload, a chunk read
+     * again), are to be removed first: the client may still draw them.
+     *
+     * @return what removes them, to go with what creates the new ones; null when there are none
      */
-    private void sending(Viewer viewer, PlacedDisplay placed) {
+    @Nullable
+    private Object sending(Viewer viewer, PlacedDisplay placed) {
         int[] before = placed.shownFor != null ? viewer.sentModels.put(placed, placed.allIds)
                 : viewer.sent.computeIfAbsent(placed.world.getUID(), k -> new HashMap<>()).put(blockKey(placed), placed.allIds);
-        if (before != null && before != placed.allIds) {
-            this.nms.send(viewer.player, this.nms.removePacket(before));
-        }
+        return before != null && before != placed.allIds ? this.nms.removePacket(before) : null;
     }
 
     /**
-     * The client was told to remove these ids.
+     * What makes a client draw a block, with what removes the entities it drew it with before when there are any: in one frame.
+     */
+    private Object replacing(@Nullable Object leaving, Object spawn) {
+        return leaving == null ? spawn : this.nms.bundle(List.of(leaving, spawn));
+    }
+
+    /**
+     * The client was told to remove the ids of a block.
      */
     private static void unsent(Viewer viewer, PlacedDisplay placed) {
+        unsent(viewer, placed, placed.allIds);
+    }
+
+    private static void unsent(Viewer viewer, PlacedDisplay placed, int[] ids) {
         if (placed.shownFor != null) {
-            viewer.sentModels.remove(placed, placed.allIds);
+            viewer.sentModels.remove(placed, ids);
             return;
         }
         Map<Long, int[]> blocks = viewer.sent.get(placed.world.getUID());
         if (blocks != null) {
-            blocks.remove(blockKey(placed), placed.allIds);
+            blocks.remove(blockKey(placed), ids);
         }
     }
 
     /**
-     * Checks again the conditions of the blocks with a {@code display.visible-if} around each player: a block appears
+     * Checks again the conditions of the blocks with a {@code display.visible-if} around a player, once a second: a block appears
      * or disappears within a second of his quest moving on. A block he sees stays while an animation played for him
      * alone runs on it, and goes when it ends.
      */
-    private void recheck() {
-        for (Viewer viewer : this.viewers.values()) {
-            if (viewer.guarded.isEmpty() || !viewer.player.isOnline()) {
-                continue;
-            }
-            List<PlacedDisplay> changed = null;
-            for (PlacedDisplay placed : viewer.guarded) {
-                if (visibleTo(viewer.player, placed) != viewer.shown.contains(placed)) {
-                    if (changed == null) {
-                        changed = new ArrayList<>(2);
-                    }
-                    changed.add(placed);
+    private void recheck(Viewer viewer) {
+        if (viewer.guarded.isEmpty() || !viewer.player.isOnline()) {
+            return;
+        }
+        List<PlacedDisplay> changed = null;
+        for (PlacedDisplay placed : viewer.guarded) {
+            if (visibleTo(viewer.player, placed) != viewer.shown.contains(placed)) {
+                if (changed == null) {
+                    changed = new ArrayList<>(2);
                 }
+                changed.add(placed);
             }
-            if (changed == null) {
-                continue;
-            }
-            for (PlacedDisplay placed : changed) {
-                if (viewer.withheld.remove(placed)) {
-                    viewer.shown.add(placed);
-                    attach(viewer, placed);
-                } else if (!placed.privateFor.contains(viewer.player.getUniqueId())) {
-                    withhold(viewer, placed);
-                }
+        }
+        if (changed == null) {
+            return;
+        }
+        for (PlacedDisplay placed : changed) {
+            if (viewer.withheld.remove(placed)) {
+                viewer.shown.add(placed);
+                attach(viewer, placed);
+            } else if (!placed.privateFor.contains(viewer.player.getUniqueId())) {
+                withhold(viewer, placed);
             }
         }
     }
@@ -3603,18 +3955,24 @@ public final class DisplayRenderer implements Listener {
      * whenever they may be new entities: when the block is placed or read, and when they are laid out again.
      */
     private void guardHitbox(PlacedDisplay placed, CustomBlockData data) {
-        boolean conditional = isActive() && placed.model != null && placed.model.conditional();
-        if (!conditional && placed.hitbox == null && !data.has(CustomBlockKey.HIDDEN_HITBOX)) {
+        boolean hidden = data.has(CustomBlockKey.HIDDEN_HITBOX, PersistentDataType.BYTE);
+        if (placed.hitbox == null && !hidden && !(isActive() && placed.model != null && placed.model.conditional())) {
             // the other blocks
             return;
         }
-        List<UUID> uuids = new ArrayList<>();
-        for (org.bukkit.NamespacedKey key : List.of(CustomBlockKey.INTERACTION_UUID, CustomBlockKey.COLLISION_UUID)) {
-            UUID[] stored = data.get(key, PersistentDataTypes.UUID_ARRAY);
-            if (stored != null) {
-                uuids.addAll(List.of(stored));
-            }
-        }
+        UUID[] interactions = data.get(CustomBlockKey.INTERACTION_UUID, PersistentDataTypes.UUID_ARRAY);
+        UUID[] collisions = data.get(CustomBlockKey.COLLISION_UUID, PersistentDataTypes.UUID_ARRAY);
+        guardHitbox(placed, interactions == null ? new UUID[0] : interactions, collisions == null ? new UUID[0] : collisions, hidden, data);
+    }
+
+    /**
+     * @param hidden whether the data of the block tells they are hidden already
+     * @param data   the data of the block, null when it is not at hand: opened only if it changes
+     */
+    private void guardHitbox(PlacedDisplay placed, UUID[] interactions, UUID[] collisions, boolean hidden, @Nullable CustomBlockData data) {
+        boolean conditional = isActive() && placed.model != null && placed.model.conditional();
+        List<UUID> uuids = new ArrayList<>(List.of(interactions));
+        uuids.addAll(List.of(collisions));
         for (UUID uuid : uuids) {
             Entity entity = Bukkit.getEntity(uuid);
             if (entity != null) {
@@ -3624,15 +3982,22 @@ public final class DisplayRenderer implements Listener {
                 }
             }
         }
+        if (conditional != hidden && data == null) {
+            data = new CustomBlockData(placed.world.getBlockAt(placed.x, placed.y, placed.z), this.plugin);
+        }
         if (conditional) {
             placed.hitbox = uuids.toArray(UUID[]::new);
-            data.set(CustomBlockKey.HIDDEN_HITBOX, PersistentDataType.BYTE, (byte) 1);
+            if (!hidden) {
+                data.set(CustomBlockKey.HIDDEN_HITBOX, PersistentDataType.BYTE, (byte) 1);
+            }
             for (Viewer viewer : placed.viewers) {
                 hitbox(viewer.player, placed, true);
             }
         } else {
             placed.hitbox = null;
-            data.remove(CustomBlockKey.HIDDEN_HITBOX);
+            if (hidden) {
+                data.remove(CustomBlockKey.HIDDEN_HITBOX);
+            }
         }
     }
 
@@ -3699,7 +4064,7 @@ public final class DisplayRenderer implements Listener {
         if (placed.hitbox != null) {
             hitbox(viewer.player, placed, true);
         }
-        sending(viewer, placed);
+        Object leaving = sending(viewer, placed);
         if (placed.model.distanceLoops != 0) {
             // the loops with a distance he is already within play for him from his first frame
             Location at = viewer.player.getLocation(this.here);
@@ -3726,7 +4091,7 @@ public final class DisplayRenderer implements Listener {
             // the spinning parts turned as far as the spin has them
             int glide = placed.carrierGlide >= 0 ? placed.carrierGlide : placed.model.carrierGlide;
             org.joml.Vector3f root = own != null && own.rootMoved ? own.rootTarget : placed.rootTarget(this.tick, restLoops(viewer, placed));
-            this.nms.send(viewer.player, placed.spawnPacket(this.nms, root, glide, spins ? placed.model.spin.angle(this.tick) : Float.NaN));
+            this.nms.send(viewer.player, replacing(leaving, placed.spawnPacket(this.nms, root, glide, spins ? placed.model.spin.angle(this.tick) : Float.NaN)));
             if (placed.carrierId >= 0) {
                 // his client counts the small moves of the carrier from where it got it
                 if (placed.viewers.size() == 1) {
@@ -3741,7 +4106,7 @@ public final class DisplayRenderer implements Listener {
                 own.carrierGlide = glide;
             }
         } else {
-            this.nms.send(viewer.player, placed.spawnPacket(this.nms));
+            this.nms.send(viewer.player, replacing(leaving, placed.spawnPacket(this.nms)));
         }
         if (placed.gliding) {
             this.nms.send(viewer.player, glidePacket(placed));
@@ -3920,12 +4285,6 @@ public final class DisplayRenderer implements Listener {
     private long placesNanos;
 
     /**
-     * The cost of the pass over the players close to the blocks with a look-at, an approach animation or a loop with
-     * a distance, since this was last asked (then counted afresh): microseconds a tick, pairs a tick, nanoseconds a
-     * pair; then the whole work of the renderer a tick, and the models shown for other plugins; then, of that work,
-     * the frames played, the looks at where the players are, and the packets sent, a tick.
-     */
-    /**
      * What the placement previews cost since this was last asked, null on a server without them.
      */
     @Nullable
@@ -3933,6 +4292,26 @@ public final class DisplayRenderer implements Listener {
         return this.preview == null ? null : this.preview.stats();
     }
 
+    /**
+     * The models in service, those the workers still have to read, and the blocks shown.
+     */
+    public synchronized String modelStats() {
+        int blocks = 0;
+        for (Map<Long, List<PlacedDisplay>> chunks : this.index.values()) {
+            for (List<PlacedDisplay> list : chunks.values()) {
+                blocks += list.size();
+            }
+        }
+        return this.models.size() + " model(s) in service, " + this.reading.size() + " being read, " + blocks + " block(s) shown, "
+                + this.waiting.size() + " block name(s) without a model";
+    }
+
+    /**
+     * The cost of the pass over the players close to the blocks with a look-at, an approach animation or a loop with
+     * a distance, since this was last asked (then counted afresh): microseconds a tick, pairs a tick, nanoseconds a
+     * pair; then the whole work of the renderer a tick, and the models shown for other plugins; then, of that work,
+     * the frames played, the looks at where the players are, and the packets sent, a tick.
+     */
     public synchronized String attendStats() {
         long ticks = Math.max(1, this.attendTicks);
         long all = Math.max(1, this.tickCount);
@@ -5072,7 +5451,30 @@ public final class DisplayRenderer implements Listener {
         }
     }
 
+    /**
+     * Stops drawing a block for those who see it.
+     */
     private void hide(PlacedDisplay placed) {
+        List<Viewer> viewers = leave(placed);
+        if (viewers.isEmpty()) {
+            return;
+        }
+        Object packet = placed.removePacket(this.nms);
+        for (Viewer viewer : viewers) {
+            if (viewer.player.isOnline()) {
+                this.nms.send(viewer.player, packet);
+                unsent(viewer, placed);
+                hitbox(viewer.player, placed, false);
+            }
+        }
+    }
+
+    /**
+     * Ends all that goes with a block as it is drawn: nobody sees it any more, but the clients that drew it are not told.
+     *
+     * @return the players they are of
+     */
+    private List<Viewer> leave(PlacedDisplay placed) {
         if (this.gizmos != null) {
             this.gizmos.forget(placed);
         }
@@ -5086,20 +5488,16 @@ public final class DisplayRenderer implements Listener {
             }
         }
         if (placed.viewers.isEmpty()) {
-            return;
+            return List.of();
         }
-        Object packet = placed.removePacket(this.nms);
-        for (Viewer viewer : placed.viewers) {
+        List<Viewer> viewers = List.copyOf(placed.viewers);
+        for (Viewer viewer : viewers) {
             viewer.shown.remove(placed);
             viewer.strays.remove(placed);
             viewer.forgetNear(placed);
-            if (viewer.player.isOnline()) {
-                this.nms.send(viewer.player, packet);
-                unsent(viewer, placed);
-                hitbox(viewer.player, placed, false);
-            }
         }
         placed.viewers.clear();
+        return viewers;
     }
 
     /**
@@ -5238,16 +5636,21 @@ public final class DisplayRenderer implements Listener {
         }
     }
 
+    /**
+     * Sends a player the blocks of a chunk that came in his range.
+     */
     private void showAll(Viewer viewer, List<PlacedDisplay> list) {
+        boolean sent = false;
         for (PlacedDisplay placed : list) {
             if (!inRange(viewer, placed, 0) || viewer.shown.contains(placed) || viewer.withheld.contains(placed)) {
                 continue;
             }
-            if (!chunkSent(viewer.player, placed.chunkX(), placed.chunkZ())) {
+            if (!sent && !chunkSent(viewer.player, placed.chunkX(), placed.chunkZ())) {
                 // the terrain first: a player who just arrived gets the decorations of a chunk once he has the chunk
                 viewer.stale = true;
-                continue;
+                return;
             }
+            sent = true;
             reach(viewer, placed);
         }
     }
@@ -5324,11 +5727,14 @@ public final class DisplayRenderer implements Listener {
     private int radius(World world) {
         Integer range = this.ranges.get(world.getName());
         if (range == null) {
-            int blocks = displayTrackingRange(world);
-            range = Math.max(1, Math.min((blocks + 15) >> 4, world.getViewDistance()));
+            range = range(world);
             this.ranges.put(world.getName(), range);
         }
         return range;
+    }
+
+    private static int range(World world) {
+        return Math.max(1, Math.min((displayTrackingRange(world) + 15) >> 4, world.getViewDistance()));
     }
 
     /**
@@ -5708,11 +6114,7 @@ public final class DisplayRenderer implements Listener {
                     this.plugin.getLogger().info("Smoothed the animations of " + this.lightened + " custom block(s): " + this.updatesAfter
                             + " pose updates a turn instead of the " + this.updatesBefore + " their files write");
                 }
-                if (this.optimisedDirty) {
-                    this.optimisedDirty = false;
-                    Map<String, String> copy = new LinkedHashMap<>(this.optimised);
-                    Bukkit.getScheduler().runTaskAsynchronously(this.plugin, () -> saveOptimised(copy));
-                }
+                this.reader.execute(ModelReader.AHEAD, this.reader::saveCache);
                 this.lightened = 0;
                 this.updatesBefore = 0;
                 this.updatesAfter = 0;

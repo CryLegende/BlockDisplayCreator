@@ -298,13 +298,14 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
             return;
         }
         storage.read(name, read -> {
-            if (read.applied()) {
-                if (this.plugin.getDisplayRenderer() != null) {
-                    this.plugin.getDisplayRenderer().reload(name);
-                }
-                ChatUtil.sendMessage(sender, StringMessagesValue.COMMAND_RELOAD_BLOCK.replace("%customblock_name%", name));
+            if (!read.applied()) {
+                tellProblems(sender, read.problems());
+                return;
             }
-            tellProblems(sender, read.problems());
+            this.plugin.fileRead(name, () -> {
+                ChatUtil.sendMessage(sender, StringMessagesValue.COMMAND_RELOAD_BLOCK.replace("%customblock_name%", name));
+                tellProblems(sender, read.problems());
+            });
         });
     }
 
@@ -768,14 +769,8 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
                 Bukkit.getScheduler().runTask(this.plugin, () -> ChatUtil.sendMessage(sender, "&cThe model could not be imported: " + reason));
                 return;
             }
-            Bukkit.getScheduler().runTask(this.plugin, () -> storage.reloadAll(() -> {
-                if (this.plugin.getDisplayRepairListener() != null) {
-                    this.plugin.getDisplayRepairListener().invalidate();
-                }
-                if (replaced && this.plugin.getDisplayRenderer() != null) {
-                    // blocks of this name already placed take the new model
-                    this.plugin.getDisplayRenderer().reload();
-                }
+            // blocks of this name already placed take the new model
+            Bukkit.getScheduler().runTask(this.plugin, () -> storage.reloadAll(() -> this.plugin.filesRead(() -> {
                 ChatUtil.sendMessage(sender, "&aImported " + (imported.title().isEmpty() ? "the model " + id : "\"" + imported.title() + "\"")
                         + " as &e" + name + "&a: " + imported.elements() + " display entities"
                         + (imported.ticks() > 0 ? ", animation of " + imported.ticks() + " ticks on " + imported.animatedElements() + " of them (" + trigger + ")" + (imported.notes() > 0 ? " with " + imported.notes() + " sounds" : "") : ", no animation")
@@ -787,7 +782,7 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
                 } else if (sender instanceof Player player) {
                     player.getInventory().addItem(block.getItem());
                 }
-            }));
+            })));
         });
     }
 
@@ -840,6 +835,8 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
         }
         String action = args.length > 1 ? args[1].toLowerCase(java.util.Locale.ROOT) : "";
         if (action.equals("stats")) {
+            ChatUtil.sendMessage(sender, "&7" + me.general_breddok.blockdisplaycreator.util.Costs.take());
+            ChatUtil.sendMessage(sender, "&7" + renderer.modelStats());
             // what the players close to blocks (look-at, approach, loops with a distance) cost every tick
             ChatUtil.sendMessage(sender, "&7Nearby players pass, " + renderer.attendStats());
             String previews = renderer.previewStats();

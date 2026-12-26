@@ -97,14 +97,18 @@ public class BDCCustomBlockService implements CustomBlockService {
     @Override
     @NotNull
     public List<String> getCustomBlockNames(@NotNull org.bukkit.Chunk chunk) {
-        List<String> names = new ArrayList<>();
-        for (Block block : CustomBlockData.getBlocksWithCustomData(BlockDisplayCreator.getInstance(), chunk)) {
-            String name = new CustomBlockData(block, BlockDisplayCreator.getInstance()).get(CustomBlockKey.NAME, PersistentDataType.STRING);
-            if (name != null) {
-                names.add(name);
-            }
+        return ChunkData.names(chunk.getPersistentDataContainer());
+    }
+
+    /**
+     * The custom block of a name, to be read only: the storage gives a copy of all it holds to who may change it. Null for none.
+     */
+    @Nullable
+    private AbstractCustomBlock peek(@Nullable String name) {
+        if (name == null) {
+            return null;
         }
-        return names;
+        return this.storage instanceof BDCCustomBlockConfigStorage config ? config.peek(name) : this.storage.getAbstractCustomBlock(name);
     }
 
     /**
@@ -713,13 +717,18 @@ public class BDCCustomBlockService implements CustomBlockService {
         if (!customBlockData.has(CustomBlockKey.NAME) || !customBlockData.has(CustomBlockKey.BLOCK_ROTATION)) {
             return false;
         }
-        AbstractCustomBlock abstractCustomBlock = storage.getAbstractCustomBlock(customBlockData.get(CustomBlockKey.NAME, PersistentDataType.STRING));
-        if (abstractCustomBlock == null) {
+        String name = customBlockData.get(CustomBlockKey.NAME, PersistentDataType.STRING);
+        AbstractCustomBlock held = peek(name);
+        if (held == null) {
             return false;
         }
-        String signature = hitboxSignature(abstractCustomBlock);
+        String signature = hitboxSignature(held);
         if (!always && signature.equals(customBlockData.get(CustomBlockKey.HITBOX, PersistentDataType.STRING))
-                && !hasLostCollision(customBlockData, abstractCustomBlock, location)) {
+                && !hasLostCollision(customBlockData, held, location)) {
+            return false;
+        }
+        AbstractCustomBlock abstractCustomBlock = storage.getAbstractCustomBlock(name);
+        if (abstractCustomBlock == null) {
             return false;
         }
 
@@ -776,7 +785,10 @@ public class BDCCustomBlockService implements CustomBlockService {
      * chunk around the block has its entities, or it lists fewer than its file describes (a summon was refused).
      * Players would walk through it.
      */
-    public boolean hasLostCollision(@NotNull CustomBlockData customBlockData, @NotNull AbstractCustomBlock abstractCustomBlock, @NotNull Location location) {
+    public boolean hasLostCollision(@NotNull CustomBlockData customBlockData, @Nullable AbstractCustomBlock abstractCustomBlock, @NotNull Location location) {
+        if (abstractCustomBlock == null) {
+            return false;
+        }
         me.general_breddok.blockdisplaycreator.render.BlockSettings settings = settingsOf(customBlockData);
         int expected = settings == null || settings.keepsCollisions() ? expectedCollisions(abstractCustomBlock) : 0;
         if (expected == 0) {
@@ -803,9 +815,7 @@ public class BDCCustomBlockService implements CustomBlockService {
      */
     public boolean hasLostCollision(@NotNull Location location) {
         CustomBlockData customBlockData = new CustomBlockData(location.getBlock(), BlockDisplayCreator.getInstance());
-        String name = customBlockData.get(CustomBlockKey.NAME, PersistentDataType.STRING);
-        AbstractCustomBlock abstractCustomBlock = name == null ? null : storage.getAbstractCustomBlock(name);
-        return abstractCustomBlock != null && hasLostCollision(customBlockData, abstractCustomBlock, location);
+        return hasLostCollision(customBlockData, peek(customBlockData.get(CustomBlockKey.NAME, PersistentDataType.STRING)), location);
     }
 
     /**
