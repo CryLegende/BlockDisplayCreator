@@ -425,7 +425,8 @@ class CurvesTest {
                         nearest = Math.min(nearest, Math.abs(motion.written(s)[0][1] / PIXEL - y));
                     }
                 }
-                assertTrue(nearest < 2, "trial " + trial + ": strays by " + nearest + " at " + t);
+                // a leap of a block in a few ticks rounds its top a little
+                assertTrue(nearest < 3, "trial " + trial + ": strays by " + nearest + " at " + t);
             }
             if (loop) {
                 // once the client, which starts here from rest, has caught up with the loop
@@ -436,6 +437,32 @@ class CurvesTest {
                 }
             }
         }
+    }
+
+    @Test
+    void aStartWrittenInThreeTicksTakesLonger() {
+        // up in three ticks, up there for a while, down in three: no cut makes that smooth, only time does
+        CurveFitter.Channel part = new CurveFitter.Channel(new int[]{0}, new int[]{20, 40}, new int[]{3, 3}, new double[][][]{{up(4)}, {up(0)}}, new double[][]{REST}, new double[][][]{CUBE}, false);
+        List<CurveFitter.Fit> fits = CurveFitter.fit(List.of(part), true, 60, true);
+        CurveFitter.Motion motion = CurveFitter.motions(List.of(part), fits, true, 60, true).get(0);
+        double[][] drawn = client(motion, CurveFitter.draw(motion, fits.get(0)), 0, k -> 0, 3);
+        double sudden = 0;
+        double high = 0;
+        for (int q = 8; q + 4 < drawn.length; q++) {
+            sudden = Math.max(sudden, Math.abs(drawn[q + 4][1] - 2 * drawn[q][1] + drawn[q - 4][1]) / PIXEL);
+            high = Math.max(high, drawn[q][1] / PIXEL);
+        }
+        assertEquals(4, high, 0.05);
+        assertTrue(sudden < 0.45, "it still starts at once: " + sudden);
+    }
+
+    @Test
+    void aTwitchKeepsMostOfItsWay() {
+        CurveFitter.Channel part = new CurveFitter.Channel(new int[]{0}, new int[]{20, 23}, new int[]{3, 3}, new double[][][]{{up(4)}, {up(0)}}, new double[][]{REST}, new double[][][]{CUBE}, false);
+        List<CurveFitter.Fit> fits = CurveFitter.fit(List.of(part), true, 60, true);
+        CurveFitter.Motion motion = CurveFitter.motions(List.of(part), fits, true, 60, true).get(0);
+        double high = java.util.Arrays.stream(client(motion, CurveFitter.draw(motion, fits.get(0)), 0, k -> 0, 3)).mapToDouble(pose -> pose[1] / PIXEL).max().orElseThrow();
+        assertTrue(high > 3, "it only goes " + high + " pixels up out of 4");
     }
 
     @Test
