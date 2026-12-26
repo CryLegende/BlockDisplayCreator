@@ -27,7 +27,7 @@ final class Curves {
     /**
      * Changes whenever the result of the same input may change: cached results of another version are worked out again.
      */
-    static final int VERSION = 5;
+    static final int VERSION = 6;
 
     private Curves() {
     }
@@ -145,7 +145,49 @@ final class Curves {
             }
         }
         List<Channel> channels = channels(animation, elements, mixed, rootMixed);
-        return channels == null ? null : CurveFitter.fit(channels, animation.trigger == DisplayAnimation.Trigger.LOOP, animation.duration, animation.curved);
+        return channels == null ? null : withinBudget(channels, animation);
+    }
+
+    /**
+     * The updates a second any loop, or any gesture, may send a viewer: one written in a few frames has nothing to slow down
+     * with before it turns back, and costs next to nothing.
+     */
+    private static final double ALWAYS_LOOP = 8;
+    private static final double ALWAYS_GESTURE = 10;
+    /**
+     * The updates an animation may send at most, as a share of those its frames cost in straight lines (those a client draws by
+     * itself left out): less for what plays all the time, as much for a click, which one player asks for.
+     */
+    private static final double MOST_LOOP = 0.7;
+    private static final double MOST_CLICK = 1;
+    private static final double MOST_GESTURE = 0.8;
+    /**
+     * What a piece costs (see {@link CurveFitter#fit}): dearer each time, as long as they are too many.
+     */
+    private static final double[] PRICES = {1, 1.6, 2.6, 4.2, 7, 12, 20};
+
+    /**
+     * The roundest curve that keeps to what the animation may send.
+     */
+    private static List<Fit> withinBudget(List<Channel> channels, DisplayAnimation animation) {
+        boolean loop = animation.trigger == DisplayAnimation.Trigger.LOOP;
+        int duration = animation.duration;
+        List<Fit> fits = CurveFitter.fit(channels, loop, duration, animation.curved, null, PRICES[0]);
+        if (!animation.curved) {
+            return fits;
+        }
+        double budget = (loop ? ALWAYS_LOOP : ALWAYS_GESTURE) * duration / 20;
+        int sent = CurveFitter.sent(channels, fits, loop, duration, true);
+        if (sent > budget) {
+            double share = loop ? MOST_LOOP : animation.trigger == DisplayAnimation.Trigger.CLICK ? MOST_CLICK : MOST_GESTURE;
+            List<Fit> lines = CurveFitter.fit(channels, loop, duration, false);
+            budget = Math.max(budget, share * CurveFitter.sent(channels, lines, loop, duration, false));
+        }
+        for (int i = 1; i < PRICES.length && sent > budget; i++) {
+            fits = CurveFitter.fit(channels, loop, duration, true, null, PRICES[i]);
+            sent = CurveFitter.sent(channels, fits, loop, duration, true);
+        }
+        return fits;
     }
 
     static Motion motion(DisplayAnimation animation, Channel channel) {
@@ -293,8 +335,8 @@ final class Curves {
 
     /**
      * Pieces in a line of text: for each set of parts, the parts (none for the whole model), "=", then start:ticks for each
-     * piece, or "w" for frames that stay as written; then "@" and what each part holds on to, if any does; the sets separated
-     * by ";". "-" for an animation left as it is.
+     * piece, or "w" for frames that stay as written; then "@" and what each part holds on to, if any does; then "!" and over how
+     * much the turns are spread, value*times; the sets separated by ";". "-" for an animation left as it is.
      */
     static String encode(List<Fit> fits) {
         if (fits == null || fits.isEmpty()) {
@@ -310,14 +352,20 @@ final class Curves {
             out.append('=');
             if (fit.at() == null) {
                 out.append('w');
-                continue;
             }
-            for (int i = 0; i < fit.at().length; i++) {
+            for (int i = 0; fit.at() != null && i < fit.at().length; i++) {
                 out.append(i == 0 ? "" : " ").append(fit.at()[i]).append(':').append(fit.over()[i]);
             }
             for (int i = 0; fit.holds() != null && i < fit.holds().length; i++) {
                 int[] hold = fit.holds()[i];
                 out.append(i == 0 ? "@" : ",").append(hold == null ? "-" : hold[0] + "/" + hold[1] + "/" + hold[2]);
+            }
+            for (int i = 0; fit.reach() != null && i < fit.reach().length; ) {
+                int from = i;
+                while (i < fit.reach().length && fit.reach()[i] == fit.reach()[from]) {
+                    i++;
+                }
+                out.append(from == 0 ? "!" : " ").append(fit.reach()[from]).append('*').append(i - from);
             }
         }
         return out.toString();
@@ -332,6 +380,12 @@ final class Curves {
         }
         List<Fit> out = new ArrayList<>();
         for (String item : text.split(";")) {
+            int spread = item.indexOf('!');
+            int[] reach = spread < 0 ? null : Arrays.stream(item.substring(spread + 1).split(" ")).flatMapToInt(run -> {
+                int times = run.indexOf('*');
+                return java.util.stream.IntStream.generate(() -> Integer.parseInt(run.substring(0, times))).limit(Integer.parseInt(run.substring(times + 1)));
+            }).toArray();
+            item = spread < 0 ? item : item.substring(0, spread);
             int equals = item.indexOf('=');
             int[] parts = equals == 0 ? new int[0] : Arrays.stream(item.substring(0, equals).split(",")).mapToInt(Integer::parseInt).toArray();
             int held = item.indexOf('@');
@@ -339,11 +393,11 @@ final class Curves {
                     .map(hold -> hold.equals("-") ? null : Arrays.stream(hold.split("/")).mapToInt(Integer::parseInt).toArray()).toArray(int[][]::new);
             String pieces = item.substring(equals + 1, held < 0 ? item.length() : held);
             if (pieces.equals("w")) {
-                out.add(new Fit(parts, null, null, null));
+                out.add(new Fit(parts, null, null, null, reach));
                 continue;
             }
             int[][] times = pieces.isEmpty() ? new int[0][] : Arrays.stream(pieces.split(" ")).map(piece -> Arrays.stream(piece.split(":")).mapToInt(Integer::parseInt).toArray()).toArray(int[][]::new);
-            out.add(new Fit(parts, Arrays.stream(times).mapToInt(t -> t[0]).toArray(), Arrays.stream(times).mapToInt(t -> t[1]).toArray(), holds));
+            out.add(new Fit(parts, Arrays.stream(times).mapToInt(t -> t[0]).toArray(), Arrays.stream(times).mapToInt(t -> t[1]).toArray(), holds, reach));
         }
         return out;
     }
