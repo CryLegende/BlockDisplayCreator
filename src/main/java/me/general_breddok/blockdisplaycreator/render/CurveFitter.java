@@ -967,13 +967,35 @@ final class CurveFitter {
             if (!this.loop && n > 0) {
                 this.stretches.get(n - 1).last = zero;
             }
-            for (Stretch stretch : this.stretches) {
+            for (int i = 0; i < n; i++) {
+                Stretch stretch = this.stretches.get(i);
                 if (hides(stretch.start) || hides(stretch.end)) {
                     // something that grows from nothing, or shrinks to it, shows up or goes: nobody follows its speed
                     stretch.first = stretch.speed;
                     stretch.last = stretch.speed;
+                    // and it does not go on growing past its size once it is there
+                    if (i + 1 < n || this.loop) {
+                        Stretch next = this.stretches.get((i + 1) % n);
+                        next.first = sameSize(next.first);
+                    }
+                    if (i > 0 || this.loop) {
+                        Stretch before = this.stretches.get(Math.floorMod(i - 1, n));
+                        before.last = sameSize(before.last);
+                    }
                 }
             }
+        }
+
+        /**
+         * These speeds, without that of the scale.
+         */
+        private static double[][] sameSize(double[][] speeds) {
+            double[][] out = new double[speeds.length][];
+            for (int p = 0; p < out.length; p++) {
+                out[p] = speeds[p].clone();
+                Arrays.fill(out[p], 3, 6, 0);
+            }
+            return out;
         }
 
         /**

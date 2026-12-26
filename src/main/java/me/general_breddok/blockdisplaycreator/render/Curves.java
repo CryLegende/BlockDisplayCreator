@@ -27,7 +27,7 @@ final class Curves {
     /**
      * Changes whenever the result of the same input may change: cached results of another version are worked out again.
      */
-    static final int VERSION = 6;
+    static final int VERSION = 7;
 
     private Curves() {
     }
