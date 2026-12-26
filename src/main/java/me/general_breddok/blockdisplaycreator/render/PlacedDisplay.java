@@ -235,21 +235,29 @@ final class PlacedDisplay {
         bind(model, new int[model.elements.size()], model.hasCarrier() ? 0 : -1);
         spawnPacket(nms, null, 0, model.spin != null ? 0f : Float.NaN);
         for (int a = 0; a < model.animations.size(); a++) {
-            DisplayAnimation animation = model.animations.get(a);
-            boolean loop = animation.trigger == DisplayAnimation.Trigger.LOOP;
-            if (loop && a < 64) {
-                loopPosePacket(nms, 1L << a, 0, false, null);
-            }
-            for (int f = 0; f < animation.frames.length; f++) {
-                if (loop) {
-                    loopFramePacket(nms, a, f, false, null);
-                    settle(a, f);
-                } else {
-                    framePacket(nms, a, f);
-                }
+            try {
+                rehearse(nms, a);
+            } catch (RuntimeException e) {
+                throw new ModelReader.Unplayable(model.animations.get(a).name, e);
             }
         }
         removePacket(nms);
+    }
+
+    private void rehearse(NmsBridge nms, int a) {
+        DisplayAnimation animation = this.model.animations.get(a);
+        boolean loop = animation.trigger == DisplayAnimation.Trigger.LOOP;
+        if (loop && a < 64) {
+            loopPosePacket(nms, 1L << a, 0, false, null);
+        }
+        for (int f = 0; f < animation.frames.length; f++) {
+            if (loop) {
+                loopFramePacket(nms, a, f, false, null);
+                settle(a, f);
+            } else {
+                framePacket(nms, a, f);
+            }
+        }
     }
 
     /**

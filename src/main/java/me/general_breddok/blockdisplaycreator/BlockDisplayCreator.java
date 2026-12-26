@@ -283,6 +283,7 @@ public final class BlockDisplayCreator extends JavaPlugin {
         this.dependentPluginsManager.registerPacketListener();
         this.displayRepairListener = new DisplayRepairListener(this);
         pluginManager.registerEvents(this.displayRepairListener, this);
+        this.displayRepairListener.start();
         // custom blocks are read from their files off the main thread: entities loaded meanwhile are checked afterwards
         getServer().getScheduler().runTaskLater(this, this.displayRepairListener::repairLoaded, 200L);
     }

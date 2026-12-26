@@ -17,6 +17,7 @@ import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.BlockDisplay;
 import org.bukkit.entity.Display;
 import org.bukkit.entity.Entity;
@@ -152,7 +153,8 @@ final class ModelReader {
             Reading read;
             try {
                 read = read(this.source);
-            } catch (RuntimeException | LinkageError | StackOverflowError e) {
+            } catch (Throwable e) {
+                // whatever it is: the server thread may wait for this
                 read = Reading.failed(e);
             }
             this.reading = read;
@@ -371,8 +373,57 @@ final class ModelReader {
         if (elements.isEmpty()) {
             return new Reading(null, null, Map.of(), problems, refused == null ? "" : ": " + refused, null, false);
         }
+        return leavingOut(left -> {
+            List<String> told = new ArrayList<>(problems);
+            Reading reading = readWithout(left, source, elements, roots, told);
+            left.forEach((name, failure) -> told.add("animation " + name + ": it is left out, it cannot be played (" + failure + ")"));
+            return reading;
+        });
+    }
+
+    /**
+     * An animation that cannot be drawn.
+     */
+    static final class Unplayable extends RuntimeException {
+        final String animation;
+
+        Unplayable(String animation, RuntimeException cause) {
+            super(cause);
+            this.animation = animation;
+        }
+    }
+
+    /**
+     * Reads again without the animations that cannot be drawn, one after the other: the model is shown all the same.
+     *
+     * @param read is given those to leave out, with what is wrong with each
+     */
+    static <T> T leavingOut(java.util.function.Function<Map<String, Throwable>, T> read) {
+        Map<String, Throwable> left = new LinkedHashMap<>();
+        while (true) {
+            try {
+                return read.apply(left);
+            } catch (Unplayable e) {
+                if (left.put(e.animation, e.getCause()) != null) {
+                    throw e;
+                }
+            }
+        }
+    }
+
+    private Reading readWithout(Map<String, Throwable> left, Source source, List<DisplayModel.Element> elements, int roots, List<String> problems) {
         boolean animates = this.nms.canAnimate();
-        DisplayModel written = DisplayModel.read(this.nms, source.definition(), elements, roots, this::displayType, animates ? source.section("animations") : null,
+        ConfigurationSection animations = animates ? source.section("animations") : null;
+        if (animations != null && !left.isEmpty()) {
+            ConfigurationSection kept = new YamlConfiguration();
+            for (String name : animations.getKeys(false)) {
+                if (!left.containsKey(name)) {
+                    kept.set(name, animations.get(name));
+                }
+            }
+            animations = kept;
+        }
+        DisplayModel written = DisplayModel.read(this.nms, source.definition(), elements, roots, this::displayType, animations,
                 animates ? source.section("look-at") : null, source.section("root-motion"), animates ? source.section("spin") : null, source.viewDistance(),
                 source.viewHeight("display.view-above"), source.viewHeight("display.view-below"),
                 source.file() == null ? List.of() : Condition.readAll(source.file().get("display.visible-if"), "display.visible-if", problems), problems);
@@ -554,7 +605,13 @@ final class ModelReader {
                     before += Curves.updates(written.animations.get(i));
                     after += Curves.updates(lighter.animations.get(i));
                 }
-                done.accept(new Lighter(lighter.settle(this.nms, this.world), before, after));
+                try {
+                    lighter.settle(this.nms, this.world);
+                } catch (RuntimeException e) {
+                    this.plugin.getLogger().log(Level.WARNING, "Could not smooth the animations of the custom block " + name + ": they play as written", e);
+                    return;
+                }
+                done.accept(new Lighter(lighter, before, after));
             });
         } catch (RejectedExecutionException e) {
             // stopping

@@ -31,20 +31,20 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.world.EntitiesLoadEvent;
 import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
-import org.bukkit.scheduler.BukkitRunnable;
+import org.jetbrains.annotations.Nullable;
 
 import java.lang.reflect.Method;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.logging.Level;
 
 /**
@@ -70,53 +70,61 @@ public class DisplayRepairListener implements Listener {
     }
 
     /**
-     * Looks at the entities loaded before this listener existed or before the files of the custom blocks were read: those of one chunk
-     * a tick.
+     * Looks at the entities loaded before this listener existed or before the files of the custom blocks were read.
      */
     public void repairLoaded() {
-        Deque<Chunk> loaded = new ArrayDeque<>();
-        for (World world : Bukkit.getWorlds()) {
-            Collections.addAll(loaded, world.getLoadedChunks());
-        }
         this.started = true;
-        new BukkitRunnable() {
-            @Override
-            public void run() {
-                long costs = Costs.begin();
-                try {
-                    // most chunks hold no entity: as many of those as it takes to come to one that does
-                    for (int empty = 0; empty < EMPTY_CHUNKS_A_TICK && !loaded.isEmpty(); empty++) {
-                        Chunk chunk = loaded.poll();
-                        Entity[] entities = chunk.isLoaded() && chunk.isEntitiesLoaded() ? chunk.getEntities() : new Entity[0];
-                        if (entities.length > 0) {
-                            check(chunk, List.of(entities));
-                            break;
-                        }
-                    }
-                } finally {
-                    Costs.end(Costs.Part.CLICK_BOXES, costs);
-                }
-                if (loaded.isEmpty()) {
-                    cancel();
-                }
+        for (World world : Bukkit.getWorlds()) {
+            for (Chunk chunk : world.getLoadedChunks()) {
+                this.toCheck.add(new Loaded(chunk, null));
             }
-        }.runTaskTimer(this.plugin, 1L, 1L);
+        }
     }
 
     /**
-     * How many chunks without an entity are passed by in a tick, at most.
+     * A chunk whose entities are to be looked at.
+     *
+     * @param entities those that loaded, null for all it holds
      */
-    private static final int EMPTY_CHUNKS_A_TICK = 200;
+    private record Loaded(Chunk chunk, @Nullable List<Entity> entities) {
+    }
+
+    /**
+     * Full islands load several chunks at once: past this time in a tick, the others are looked at in the ticks after.
+     */
+    private static final long CHECK_NANOS = 300_000L;
+    private final Queue<Loaded> toCheck = new ConcurrentLinkedQueue<>();
+
+    /**
+     * Looks at the chunks that loaded, from the first tick on.
+     */
+    public void start() {
+        Bukkit.getScheduler().runTaskTimer(this.plugin, () -> {
+            if (this.toCheck.isEmpty()) {
+                return;
+            }
+            long costs = Costs.begin();
+            long end = System.nanoTime() + CHECK_NANOS;
+            try {
+                Loaded next;
+                while (System.nanoTime() < end && (next = this.toCheck.poll()) != null) {
+                    Chunk chunk = next.chunk();
+                    if (chunk.isLoaded() && chunk.isEntitiesLoaded()) {
+                        check(chunk, next.entities() == null ? List.of(chunk.getEntities()) : next.entities());
+                    }
+                }
+            } finally {
+                Costs.end(Costs.Part.CLICK_BOXES, costs);
+            }
+        }, 1L, 1L);
+    }
 
     private volatile boolean started;
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onEntitiesLoad(EntitiesLoadEvent event) {
-        long costs = Costs.begin();
-        try {
-            check(event.getChunk(), event.getEntities());
-        } finally {
-            Costs.end(Costs.Part.CHUNK_LOADS, costs);
+        if (!event.getEntities().isEmpty()) {
+            this.toCheck.add(new Loaded(event.getChunk(), event.getEntities()));
         }
     }
 

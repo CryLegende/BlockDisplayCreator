@@ -78,31 +78,40 @@ final class Stance {
             stance.rest[part] = like.sent(nms, part, data);
         }
         for (int a = 0; a < stance.whole.length; a++) {
-            DisplayAnimation.Frame[] frames = model.animations.get(a).frames;
-            byte[][] masks = model.deltas == null ? null : model.deltas[a];
-            stance.whole[a] = new List<?>[frames.length][];
-            stance.jump[a] = new List<?>[frames.length][];
-            stance.delta[a] = masks == null ? null : new List<?>[frames.length][];
-            for (int f = 0; f < frames.length; f++) {
-                int[] parts = frames[f].parts();
-                List<?>[] whole = stance.whole[a][f] = new List<?>[parts.length];
-                List<?>[] jump = stance.jump[a][f] = new List<?>[parts.length];
-                List<?>[] delta = masks == null ? null : (stance.delta[a][f] = new List<?>[parts.length]);
-                for (int i = 0; i < parts.length; i++) {
-                    int varying = model.varying[parts[i]];
-                    jump[i] = like.sent(nms, parts[i], frames[f].jumping()[i]);
-                    if (varying == 0) {
-                        // it never leaves its rest: no frame is sent it
-                        continue;
-                    }
-                    List<?> values = like.sent(nms, parts[i], frames[f].moving()[i]);
-                    whole[i] = nms.varyingValues(values, varying);
-                    if (delta != null && !DisplayModel.isHeld(masks[f][i])) {
-                        delta[i] = nms.frameValues(values, masks[f][i]);
-                    }
-                }
+            try {
+                stance.animation(like, nms, a);
+            } catch (RuntimeException e) {
+                throw new ModelReader.Unplayable(model.animations.get(a).name, e);
             }
         }
         return stance;
+    }
+
+    private void animation(PlacedDisplay like, NmsBridge nms, int a) {
+        DisplayModel model = like.model;
+        DisplayAnimation.Frame[] frames = model.animations.get(a).frames;
+        byte[][] masks = model.deltas == null ? null : model.deltas[a];
+        this.whole[a] = new List<?>[frames.length][];
+        this.jump[a] = new List<?>[frames.length][];
+        this.delta[a] = masks == null ? null : new List<?>[frames.length][];
+        for (int f = 0; f < frames.length; f++) {
+            int[] parts = frames[f].parts();
+            List<?>[] whole = this.whole[a][f] = new List<?>[parts.length];
+            List<?>[] jump = this.jump[a][f] = new List<?>[parts.length];
+            List<?>[] delta = masks == null ? null : (this.delta[a][f] = new List<?>[parts.length]);
+            for (int i = 0; i < parts.length; i++) {
+                int varying = model.varying[parts[i]];
+                jump[i] = like.sent(nms, parts[i], frames[f].jumping()[i]);
+                if (varying == 0) {
+                    // it never leaves its rest: no frame is sent it
+                    continue;
+                }
+                List<?> values = like.sent(nms, parts[i], frames[f].moving()[i]);
+                whole[i] = nms.varyingValues(values, varying);
+                if (delta != null && !DisplayModel.isHeld(masks[f][i])) {
+                    delta[i] = nms.frameValues(values, masks[f][i]);
+                }
+            }
+        }
     }
 }

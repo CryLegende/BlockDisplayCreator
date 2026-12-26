@@ -2318,15 +2318,23 @@ public final class DisplayRenderer implements Listener {
         }
         Reload reload = new Reload(new HashSet<>(Set.of(SORTING)), done);
         this.reloads.add(reload);
-        this.reader.execute(ModelReader.AT_ONCE, () -> sort(reload));
+        // taken here: the server changes its list of worlds on this thread
+        List<World> worlds = Bukkit.getWorlds();
+        this.reader.execute(ModelReader.AT_ONCE, () -> {
+            try {
+                sort(reload, worlds);
+            } finally {
+                sorted(reload);
+            }
+        });
     }
 
     /**
      * Finds what a reload changes, and has it read. A model whose file says what it said stays, and its blocks with it: they are not even
      * sent again. Done by a worker.
      */
-    private void sort(Reload reload) {
-        for (World world : Bukkit.getWorlds()) {
+    private void sort(Reload reload, List<World> worlds) {
+        for (World world : worlds) {
             int range = range(world);
             synchronized (this) {
                 this.ranges.put(world.getName(), range);
@@ -2340,8 +2348,9 @@ public final class DisplayRenderer implements Listener {
         }
         for (String name : changed) {
             synchronized (this) {
+                ModelReader.Task task = request(name, ModelReader.SOON);
                 reload.left().add(name);
-                if (request(name, ModelReader.SOON) == null) {
+                if (task == null) {
                     // its file is gone
                     this.finished.add(() -> withdraw(name));
                 }
@@ -2357,11 +2366,17 @@ public final class DisplayRenderer implements Listener {
                 this.tasks.add(new ChunkTask(world.getUID(), chunkX, chunkZ, false));
             }
         });
+    }
+
+    /**
+     * What a reload changes has been found, or could not be: it ends once that has been read, and the models that are not are read in advance.
+     */
+    private void sorted(Reload reload) {
         synchronized (this) {
             reload.left().remove(SORTING);
         }
         if (isActive()) {
-            this.ahead.addAll(decorations.placedNames());
+            this.ahead.addAll(this.plugin.getIslandDecorations().placedNames());
             this.ahead.addAll(this.plugin.getCustomBlockService().getStorage().getNames());
             for (int i = 0; i < this.reader.workers(); i++) {
                 this.reader.execute(ModelReader.AHEAD, this::readAhead);
@@ -2588,6 +2603,7 @@ public final class DisplayRenderer implements Listener {
         if (!isActive() || !storage.hasConditional()) {
             return;
         }
+        Map<Entity, byte[]> hidden = new HashMap<>();
         for (Entity entity : entities) {
             if (!(entity instanceof Interaction) && !(entity instanceof Shulker)) {
                 continue;
@@ -2596,19 +2612,29 @@ public final class DisplayRenderer implements Listener {
             if (name == null || !storage.isConditional(name)) {
                 continue;
             }
-            Location at = CustomBlockKey.holder(entity).getLocation();
-            synchronized (this) {
-                PlacedDisplay placed = at == null ? null : find(entity.getWorld(), at.getBlockX(), at.getBlockY(), at.getBlockZ());
-                for (Entity part : hitboxParts(entity)) {
-                    part.setVisibleByDefault(false);
-                    if (placed != null && this.plugin.isEnabled()) {
-                        for (Viewer viewer : placed.viewers) {
+            hitboxParts(entity).forEach(part -> part.setVisibleByDefault(false));
+            byte[] place = entity.getPersistentDataContainer().get(CustomBlockKey.LOCATION, PersistentDataType.BYTE_ARRAY);
+            if (place != null) {
+                hidden.put(entity, place);
+            }
+        }
+        if (hidden.isEmpty()) {
+            return;
+        }
+        // where their block stands takes long to read: a worker does, then those who see it already are given them back
+        this.reader.execute(ModelReader.AT_ONCE, () -> hidden.forEach((entity, place) -> {
+            Location at = PersistentDataTypes.LOCATION.fromPrimitive(place, entity.getPersistentDataContainer().getAdapterContext());
+            this.finished.add(() -> {
+                PlacedDisplay placed = at == null || !entity.isValid() ? null : find(entity.getWorld(), at.getBlockX(), at.getBlockY(), at.getBlockZ());
+                if (placed != null) {
+                    for (Viewer viewer : placed.viewers) {
+                        for (Entity part : hitboxParts(entity)) {
                             viewer.player.showEntity(this.plugin, part);
                         }
                     }
                 }
-            }
-        }
+            });
+        }));
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -2784,10 +2810,17 @@ public final class DisplayRenderer implements Listener {
     }
 
     /**
+     * How long a tick takes in what the workers did, and looks at the chunks that loaded: past that, the rest is for the ticks after. Many
+     * full islands may load at once.
+     */
+    private static final long ARRIVALS_NANOS = 300_000L;
+
+    /**
      * Puts in service what the workers were done with when the tick began.
      */
     private void takeFinished() {
-        for (int left = this.finished.size(); left > 0; left--) {
+        long end = System.nanoTime() + ARRIVALS_NANOS;
+        for (int left = this.finished.size(); left > 0 && System.nanoTime() < end; left--) {
             Runnable arrival = this.finished.poll();
             if (arrival == null) {
                 return;
@@ -2805,8 +2838,9 @@ public final class DisplayRenderer implements Listener {
      */
     private void takeChunks() {
         Set<ChunkTask> looked = new HashSet<>();
+        long end = System.nanoTime() + ARRIVALS_NANOS;
         ChunkTask task;
-        while ((task = this.tasks.poll()) != null) {
+        while (System.nanoTime() < end && (task = this.tasks.poll()) != null) {
             World world = Bukkit.getWorld(task.world());
             if (world == null) {
                 continue;
@@ -3014,8 +3048,8 @@ public final class DisplayRenderer implements Listener {
             if (block.displays().length > 0 == active) {
                 // it has display entities and is to have none, or the other way round
                 this.conversions.add(new Conversion(world, block.x(), block.y(), block.z()));
-            } else {
-                // packet display was turned on or off since
+            } else if (active) {
+                // packet display was turned on since
                 again = true;
             }
         }
@@ -3635,7 +3669,7 @@ public final class DisplayRenderer implements Listener {
         this.reader.execute(ModelReader.AT_ONCE, () -> {
             Stance stance = model.stance(twin, this.nms);
             this.finished.add(() -> {
-                if (placed.stance == null && placed.model == model && placed.way().equals(stance.way)) {
+                if (stance != null && placed.stance == null && placed.model == model && placed.way().equals(stance.way)) {
                     placed.stance = stance;
                 }
             });

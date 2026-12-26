@@ -356,9 +356,16 @@ final class DisplayModel {
         PlacedDisplay trial = new PlacedDisplay(world, 0, 0, 0, this.name,
                 new me.general_breddok.blockdisplaycreator.custom.block.BDCCustomBlockRotation(org.bukkit.block.BlockFace.UP, 0));
         trial.model = this;
-        this.standing = Stance.of(trial, nms);
-        boundsRadius();
-        trial.rehearse(this, nms);
+        try {
+            this.standing = Stance.of(trial, nms);
+            boundsRadius();
+            trial.rehearse(this, nms);
+        } catch (ModelReader.Unplayable e) {
+            throw e;
+        } catch (RuntimeException e) {
+            // no animation has to do with it: what it is of is worked out, and told, for the players who see it
+            this.standing = null;
+        }
         return this;
     }
 
@@ -379,12 +386,18 @@ final class DisplayModel {
      * What the blocks that stand as this one are sent, worked out when it is not: off the server thread.
      *
      * @param like a block of the model, that no other thread changes meanwhile
+     * @return null when it cannot be: the block works out what it needs of it
      */
+    @org.jetbrains.annotations.Nullable
     Stance stance(PlacedDisplay like, NmsBridge nms) {
         Stance.Way way = like.way();
         Stance stance = stance(way);
         if (stance == null) {
-            stance = Stance.of(like, nms);
+            try {
+                stance = Stance.of(like, nms);
+            } catch (RuntimeException e) {
+                return null;
+            }
             // those no block stands in any more
             this.stances.values().removeIf(kept -> kept.get() == null);
             this.stances.put(way, new WeakReference<>(stance));
