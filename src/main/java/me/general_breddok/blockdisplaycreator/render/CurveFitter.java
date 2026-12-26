@@ -67,18 +67,18 @@ final class CurveFitter {
      * The change of speed an eye forgives at once, for parts and for the whole model, as a share of the top speed of the
      * motion around it.
      */
-    private static final double SHARE = 0.5;
+    private static final double SHARE = 0.35;
     private static final double SHARE_ROOT = 0.3;
     /**
      * The share of it an eye still forgives between two pieces that both go straight for longer than {@link #SHORTEST}: a
      * corner, where the same change in several short pieces is a turn.
      */
-    private static final double CORNER = 0.5;
+    private static final double CORNER = 0.7;
     /**
      * The share of the change of speed a motion has of itself within a few ticks that is no fault of its pieces: a wing
      * that beats, a hammer that strikes.
      */
-    private static final double OWN = 0.5;
+    private static final double OWN = 0.35;
     /**
      * What a change of speed as large as an eye forgives costs, a piece costing one. It grows as its fourth power: two
      * pieces more rather than one jolt.
