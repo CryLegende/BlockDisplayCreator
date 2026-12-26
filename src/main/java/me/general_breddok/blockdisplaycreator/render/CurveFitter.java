@@ -166,8 +166,17 @@ final class CurveFitter {
      *
      * @param at    the tick each starts at, null when their frames stay as written
      * @param holds for each part, what it holds on to, or null (see {@link Assembly#ride}); null when none of them does
+     * @param reach over how much the turns of the animation are spread (see {@link Motion#reach}), kept so as not to be worked
+     *              out again: with the first set of parts for all of them, and with the whole model; null elsewhere
      */
-    record Fit(int[] parts, int[] at, int[] over, int[][] holds) {
+    record Fit(int[] parts, int[] at, int[] over, int[][] holds, int[] reach) {
+        Fit(int[] parts, int[] at, int[] over, int[][] holds) {
+            this(parts, at, over, holds, null);
+        }
+
+        Fit with(int[] reach) {
+            return new Fit(this.parts, this.at, this.over, this.holds, reach);
+        }
     }
 
     // ---------- The parts whose frames go together ----------
@@ -401,7 +410,7 @@ final class CurveFitter {
         /**
          * @param reach over how much its turns are spread (see {@link #reach}), null for the curve as it goes through its frames
          */
-        private Motion(Channel channel, boolean loop, int duration, boolean curved, Ride[] rides, double[] reach) {
+        private Motion(Channel channel, boolean loop, int duration, boolean curved, Ride[] rides, int[] reach) {
             this.rides = rides;
             this.channel = channel;
             this.loop = loop;
@@ -468,6 +477,8 @@ final class CurveFitter {
          * Where the curve has the parts at every half tick once its turns are spread, null where it is as it was.
          */
         private double[][][] spread;
+        private double[][][] raws;
+        private double[] over;
 
         /**
          * Over how much each pose may be spread, at every half tick from the start of the animation: half of it on each side,
@@ -485,26 +496,50 @@ final class CurveFitter {
             }
             int count = halves();
             double[][] followed = followed(this);
-            double[][][] poses = new double[count][][];
+            // only the parts that go furthest are looked at: the others have less to lose
+            int[] parts = Arrays.stream(followed).mapToInt(point -> (int) point[3]).distinct().toArray();
+            for (double[] point : followed) {
+                for (int i = 0; i < parts.length; i++) {
+                    if (parts[i] == (int) point[3]) {
+                        point[3] = i;
+                        break;
+                    }
+                }
+            }
+            double[][][] poses = raws(count, parts);
             double[][][] at = new double[count][][];
             for (int h = 0; h < count; h++) {
-                poses[h] = raw(h / 2.0, false);
                 at[h] = placed(poses[h], followed);
             }
             double[] own = own(count);
             double[] reach = turning(poses, count, most);
             int around = 2 * SPREAD_AROUND;
+            double[][] was = new double[count][];
+            boolean[] check = new boolean[count];
+            Arrays.fill(check, true);
+            double[] now = null;
+            double[][][] there = new double[count][][];
             for (int round = 0; round < 12; round++) {
-                double[] now = even(least(reach, own));
-                double[][][] there = new double[count][][];
+                double[] before = now;
+                now = even(least(reach, own));
+                boolean[] moved = new boolean[count];
                 for (int h = 0; h < count; h++) {
-                    double[][] mean = mean(poses, h, now[h], count);
-                    there[h] = mean == poses[h] ? at[h] : placed(mean, followed);
+                    if (before == null || now[h] != before[h]) {
+                        double[][] mean = mean(poses, h, now[h], count);
+                        there[h] = mean == poses[h] ? at[h] : placed(mean, followed);
+                        moved[h] = true;
+                    }
                 }
                 boolean shorter = false;
                 double[] less = reach.clone();
                 for (int h = 0; h < count; h++) {
-                    if (now[h] > 0 && shortens(at, there, h, around, most, count)) {
+                    if (now[h] > 0 && (round == 0 || near(moved, h, around + most, count))) {
+                        was[h] = was[h] == null ? ranges(at, h, around, count) : was[h];
+                        check[h] = shortens(was[h], there, h, around + most, count);
+                    } else if (now[h] <= 0) {
+                        check[h] = false;
+                    }
+                    if (check[h]) {
                         shorter = true;
                         for (int d = -around / 2; d <= around / 2; d++) {
                             int k = this.loop ? Math.floorMod(h + d, count) : h + d;
@@ -531,7 +566,7 @@ final class CurveFitter {
          *
          * @param shared over how much, for all the parts of the animation (see {@link #reach})
          */
-        private void spread(double[] shared) {
+        private void spread(int[] shared) {
             if (!spreads()) {
                 return;
             }
@@ -540,16 +575,28 @@ final class CurveFitter {
             for (int h = 0; h < count; h++) {
                 reach[h] = Math.min(reach[h], shared[this.loop ? (h + 2 * this.origin) % count : Math.min(h, shared.length - 1)]);
             }
-            reach = even(reach);
-            double[][][] poses = new double[count][][];
-            for (int h = 0; h < count; h++) {
-                poses[h] = raw(h / 2.0, false);
+            this.over = even(reach);
+            this.raws = new double[count][][];
+            this.spread = new double[count][][];
+        }
+
+        /**
+         * The curve at a half tick once its turns are spread, worked out when it is asked for: only the ends of the pieces are
+         * once these are known.
+         */
+        private double[][] spreadAt(int h) {
+            if (this.spread[h] == null) {
+                int count = this.spread.length;
+                int side = (int) Math.ceil(this.over[h]);
+                for (int d = -side; d <= side; d++) {
+                    int i = this.loop ? Math.floorMod(h + d, count) : Math.max(0, Math.min(count - 1, h + d));
+                    if (this.raws[i] == null) {
+                        this.raws[i] = raw(i / 2.0, false);
+                    }
+                }
+                this.spread[h] = mean(this.raws, h, this.over[h], count);
             }
-            double[][][] out = new double[count][][];
-            for (int h = 0; h < count; h++) {
-                out[h] = mean(poses, h, reach[h], count);
-            }
-            this.spread = out;
+            return this.spread[h];
         }
 
         private boolean spreads() {
@@ -571,6 +618,10 @@ final class CurveFitter {
             for (Stretch stretch : this.stretches) {
                 if (stretch.jump) {
                     own[2 * stretch.from] = 0;
+                    if (this.loop || stretch.from > 0) {
+                        // nor just before it: the parts are not on their way there yet
+                        own[Math.floorMod(2 * stretch.from - 1, count)] = 0;
+                    }
                 }
                 if (gap(this.channel, stretch.start, stretch.end) > ELSEWHERE * stretch.ticks() || hides(stretch.start) || hides(stretch.end)) {
                     for (int h = 2 * stretch.from; h <= 2 * stretch.to; h++) {
@@ -657,9 +708,8 @@ final class CurveFitter {
         private boolean hides(double[][] poses) {
             for (int p = 0; p < poses.length; p++) {
                 double most = 0;
-                for (double[] target : this.channel.rest) {
-                    most = Math.max(most, Math.max(Math.abs(target[7]), Math.max(Math.abs(target[8]), Math.abs(target[9]))));
-                }
+                double[] rest = this.channel.rest[p];
+                most = Math.max(Math.abs(rest[7]), Math.max(Math.abs(rest[8]), Math.abs(rest[9])));
                 for (double[][] target : this.channel.targets) {
                     most = Math.max(most, Math.max(Math.abs(target[p][7]), Math.max(Math.abs(target[p][8]), Math.abs(target[p][9]))));
                 }
@@ -716,32 +766,70 @@ final class CurveFitter {
         }
 
         /**
-         * Whether the points go less far around an instant than they did, by more than they may. What is spread takes longer to
-         * go as far: it is given that time.
+         * The curve at every half tick, before its turns are spread: these parts only, or all of them.
          */
-        private boolean shortens(double[][][] at, double[][][] now, int h, int around, int longer, int count) {
-            for (int k = 0; k < at[h].length; k++) {
-                double was = range(at, k, h, around, count);
-                if (16 * (was - range(now, k, h, around + longer, count)) > Math.max(NEAR, SHORTER * 16 * was)) {
+        private double[][][] raws(int count, int[] parts) {
+            double[][][] out = new double[count][][];
+            int n = this.stretches.size();
+            for (int h = 0, i = 0; h < count; h++) {
+                while (i < n - 1 && h >= 2 * this.stretches.get(i).to) {
+                    i++;
+                }
+                Stretch stretch = this.stretches.get(i);
+                out[h] = on(stretch, Math.max(0, Math.min(1, (h / 2.0 - stretch.from) / stretch.ticks())), parts);
+            }
+            return out;
+        }
+
+        /**
+         * Whether one of these changed around an instant.
+         */
+        private boolean near(boolean[] moved, int h, int around, int count) {
+            for (int d = -around; d <= around; d++) {
+                int i = this.loop ? Math.floorMod(h + d, count) : Math.max(0, Math.min(count - 1, h + d));
+                if (moved[i]) {
                     return true;
                 }
             }
             return false;
         }
 
-        private double range(double[][][] at, int k, int h, int around, int count) {
-            double sum = 0;
-            for (int c = 0; c < 3; c++) {
-                double low = Double.MAX_VALUE;
-                double high = -Double.MAX_VALUE;
-                for (int d = -around; d <= around; d++) {
-                    int i = this.loop ? Math.floorMod(h + d, count) : Math.max(0, Math.min(count - 1, h + d));
-                    low = Math.min(low, at[i][k][c]);
-                    high = Math.max(high, at[i][k][c]);
+        /**
+         * Whether the points go less far around an instant than they did, by more than they may. What is spread takes longer to
+         * go as far: it is given that time.
+         *
+         * @param was how far each of them went
+         */
+        private boolean shortens(double[] was, double[][][] now, int h, int around, int count) {
+            double[] is = ranges(now, h, around, count);
+            for (int k = 0; k < was.length; k++) {
+                if (16 * (was[k] - is[k]) > Math.max(NEAR, SHORTER * 16 * was[k])) {
+                    return true;
                 }
-                sum += (high - low) * (high - low);
             }
-            return Math.sqrt(sum);
+            return false;
+        }
+
+        /**
+         * How far each point goes around an instant.
+         */
+        private double[] ranges(double[][][] at, int h, int around, int count) {
+            double[] out = new double[at[h].length];
+            for (int k = 0; k < out.length; k++) {
+                double x0 = Double.MAX_VALUE, y0 = x0, z0 = x0, x1 = -x0, y1 = x1, z1 = x1;
+                for (int d = -around; d <= around; d++) {
+                    int i = h + d;
+                    double[] p = at[this.loop ? i < 0 || i >= count ? Math.floorMod(i, count) : i : Math.max(0, Math.min(count - 1, i))][k];
+                    x0 = Math.min(x0, p[0]);
+                    y0 = Math.min(y0, p[1]);
+                    z0 = Math.min(z0, p[2]);
+                    x1 = Math.max(x1, p[0]);
+                    y1 = Math.max(y1, p[1]);
+                    z1 = Math.max(z1, p[2]);
+                }
+                out[k] = length(new double[]{x1 - x0, y1 - y0, z1 - z0});
+            }
+            return out;
         }
 
         private boolean jumping;
@@ -879,6 +967,13 @@ final class CurveFitter {
             if (!this.loop && n > 0) {
                 this.stretches.get(n - 1).last = zero;
             }
+            for (Stretch stretch : this.stretches) {
+                if (hides(stretch.start) || hides(stretch.end)) {
+                    // something that grows from nothing, or shrinks to it, shows up or goes: nobody follows its speed
+                    stretch.first = stretch.speed;
+                    stretch.last = stretch.speed;
+                }
+            }
         }
 
         /**
@@ -985,10 +1080,10 @@ final class CurveFitter {
             if (this.spread != null) {
                 int count = this.spread.length;
                 int low = (int) Math.floor(t * 2 + 1.0E-6);
-                double[][] here = this.spread[this.loop ? low % count : Math.min(count - 1, low)];
+                double[][] here = spreadAt(this.loop ? low % count : Math.min(count - 1, low));
                 double part = t * 2 - low;
                 if (part > 1.0E-6) {
-                    double[][] next = this.spread[this.loop ? (low + 1) % count : Math.min(count - 1, low + 1)];
+                    double[][] next = spreadAt(this.loop ? (low + 1) % count : Math.min(count - 1, low + 1));
                     double[][] out = new double[here.length][];
                     for (int p = 0; p < out.length; p++) {
                         out[p] = interpolate(here[p], next[p], part);
@@ -1025,15 +1120,21 @@ final class CurveFitter {
         }
 
         private double[][] on(Stretch stretch, double u) {
-            if (stretch.still || u <= 0) {
+            return on(stretch, u, null);
+        }
+
+        private double[][] on(Stretch stretch, double u, int[] parts) {
+            if (parts == null && (stretch.still || u <= 0)) {
                 return stretch.start;
             }
-            if (u >= 1) {
+            if (parts == null && u >= 1) {
                 return stretch.end;
             }
-            double[][] out = new double[stretch.start.length][];
-            for (int p = 0; p < out.length; p++) {
-                out[p] = !this.curved ? interpolate(stretch.start[p], stretch.end[p], u)
+            double[][] out = new double[parts == null ? stretch.start.length : parts.length][];
+            for (int i = 0; i < out.length; i++) {
+                int p = parts == null ? i : parts[i];
+                out[i] = stretch.still || u <= 0 ? stretch.start[p] : u >= 1 ? stretch.end[p]
+                        : !this.curved ? interpolate(stretch.start[p], stretch.end[p], u)
                         : hermite(stretch.start[p], stretch.end[p], stretch.first[p], stretch.speed[p], stretch.last[p], stretch.ticks(), u);
             }
             return out;
@@ -1750,7 +1851,7 @@ final class CurveFitter {
      * @param price what a piece costs: one, or more for fewer of them and sharper turns
      */
     static List<Fit> fit(List<Channel> channels, boolean loop, int duration, boolean curved, double[][] sway, double price) {
-        Assembly each = new Assembly(channels, loop, duration, curved, sway);
+        Assembly each = new Assembly(channels, loop, duration, curved, sway, null);
         List<Fit> out = new ArrayList<>();
         for (int c = 0; c < channels.size(); c++) {
             out.add(fit(each.motion(c, null), null, price));
@@ -1758,10 +1859,10 @@ final class CurveFitter {
         }
         List<Touch> touches = each.touches();
         if (touches.stream().noneMatch(touch -> each.parts(touch))) {
-            return out;
+            return each.keep(out);
         }
         // drawn each on its own, some would come apart: again, each after the one it holds on to
-        Assembly together = new Assembly(channels, loop, duration, curved, sway);
+        Assembly together = new Assembly(channels, loop, duration, curved, sway, each.keep(out));
         Set<Integer> done = new HashSet<>();
         Fit[] again = new Fit[out.size()];
         while (done.size() < channels.size()) {
@@ -1772,7 +1873,7 @@ final class CurveFitter {
             together.drawn(next, again[next]);
             done.add(next);
         }
-        return List.of(again);
+        return together.keep(List.of(again));
     }
 
     // ---------- Parts that hold on to each other ----------
@@ -1808,13 +1909,13 @@ final class CurveFitter {
         /**
          * Over how much the turns are spread (see {@link Motion#reach}): those of the parts, and those of the whole model.
          */
-        private final double[] reach;
-        private final double[] reachOfAll;
+        private final int[] reach;
+        private final int[] reachOfAll;
         private final Motion[] motions;
         private final List<Piece>[] pieces;
 
         @SuppressWarnings("unchecked")
-        Assembly(List<Channel> channels, boolean loop, int duration, boolean curved, double[][] sway) {
+        Assembly(List<Channel> channels, boolean loop, int duration, boolean curved, double[][] sway, List<Fit> known) {
             this.channels = channels;
             this.loop = loop;
             this.duration = duration;
@@ -1829,17 +1930,56 @@ final class CurveFitter {
             }
             this.span = last;
             this.sway = sway == null ? null : Ride.of(sway, loop);
-            double[] parts = null;
-            double[] all = null;
+            int[] parts = null;
+            int[] all = null;
+            for (int c = 0; known != null && c < known.size(); c++) {
+                int[] kept = known.get(c).reach();
+                parts = channels.get(c).root() || kept == null ? parts : kept;
+                all = channels.get(c).root() ? kept : all;
+            }
             for (Channel channel : channels) {
-                if (curved) {
-                    double[] own = new Motion(channel, loop, duration, true).reach(this.span);
-                    parts = channel.root() ? parts : parts == null ? own : Motion.least(parts, own);
-                    all = channel.root() ? own : all;
+                if (curved && (channel.root() ? all : parts) == null) {
+                    if (channel.root()) {
+                        all = whole(new Motion(channel, loop, duration, true).reach(this.span));
+                    } else {
+                        double[] least = null;
+                        for (Channel other : channels) {
+                            if (!other.root()) {
+                                double[] own = new Motion(other, loop, duration, true).reach(this.span);
+                                least = least == null ? own : Motion.least(least, own);
+                            }
+                        }
+                        parts = whole(least);
+                    }
                 }
             }
             this.reach = parts;
             this.reachOfAll = all;
+        }
+
+        private static int[] whole(double[] reach) {
+            int[] out = new int[reach.length];
+            for (int h = 0; h < out.length; h++) {
+                out[h] = (int) reach[h];
+            }
+            return out;
+        }
+
+        /**
+         * These pieces, with over how much the turns are spread.
+         */
+        List<Fit> keep(List<Fit> fits) {
+            List<Fit> out = new ArrayList<>(fits);
+            boolean kept = false;
+            for (int c = 0; c < out.size() && this.curved; c++) {
+                if (this.channels.get(c).root()) {
+                    out.set(c, out.get(c).with(this.reachOfAll));
+                } else if (!kept) {
+                    out.set(c, out.get(c).with(this.reach));
+                    kept = true;
+                }
+            }
+            return out;
         }
 
         /**
@@ -2300,7 +2440,7 @@ final class CurveFitter {
         if (channels.size() != fits.size()) {
             return null;
         }
-        Assembly assembly = new Assembly(channels, loop, duration, curved, sway);
+        Assembly assembly = new Assembly(channels, loop, duration, curved, sway, fits);
         Motion[] out = new Motion[fits.size()];
         int left = out.length;
         // what holds on to another set comes after it
@@ -2318,6 +2458,18 @@ final class CurveFitter {
             }
         }
         return left > 0 ? null : List.of(out);
+    }
+
+    /**
+     * The poses these pieces send a viewer in one round: one for each part, one for the whole model.
+     */
+    static int sent(List<Channel> channels, List<Fit> fits, boolean loop, int duration, boolean curved) {
+        int sent = 0;
+        List<Motion> motions = motions(channels, fits, loop, duration, curved);
+        for (int c = 0; motions != null && c < motions.size(); c++) {
+            sent += Math.max(1, channels.get(c).parts.length) * pieces(motions.get(c), fits.get(c)).size();
+        }
+        return sent;
     }
 
     // ---------- The frames of the pieces ----------
@@ -2407,8 +2559,8 @@ final class CurveFitter {
     }
 
     private static List<Drawn> drawParts(Motion motion, List<Piece> pieces) {
-        List<Drawn> out = new ArrayList<>(pieces.size());
         int parts = motion.channel.parts.length;
+        List<Drawn> out = new ArrayList<>(pieces.size());
         // the glide the clients hold: one that is the same as before is not sent again. Around a loop, the first piece
         // comes after the last
         int held = 0;
