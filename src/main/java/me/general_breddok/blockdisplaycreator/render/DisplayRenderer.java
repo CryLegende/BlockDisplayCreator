@@ -1332,6 +1332,13 @@ public final class DisplayRenderer implements Listener {
             return "ShownModel[" + this.model + " for " + this.owner.getName() + " at " + this.location.getX() + " " + this.location.getY() + " "
                     + this.location.getZ() + " in " + (this.location.getWorld() == null ? "?" : this.location.getWorld().getName()) + "]";
         }
+
+        /**
+         * Whether one player alone is ever sent it.
+         */
+        boolean isForOne() {
+            return this.only != null;
+        }
     }
 
     /**

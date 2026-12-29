@@ -253,8 +253,8 @@ final class WallVeil {
             }
         }
         for (PlacedDisplay placed : viewer.shown) {
-            // what another plugin shows is its own business, it may well be where he looks from elsewhere
-            if (placed.shownFor == null && placed.entityIds.length > 0 && !this.watched.containsKey(placed) && watch(placed, placed.entityIds[0])) {
+            // what another plugin shows to him alone is its own business: it may well be where he looks from elsewhere
+            if ((placed.shownFor == null || !placed.shownFor.isForOne()) && placed.entityIds.length > 0 && !this.watched.containsKey(placed) && watch(placed, placed.entityIds[0])) {
                 this.watched.put(placed, placed.entityIds[0]);
                 this.byId.put(placed.entityIds[0], placed);
             }
