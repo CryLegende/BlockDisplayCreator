@@ -12,6 +12,7 @@ import org.bukkit.entity.Display;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.ItemDisplay;
 import org.bukkit.util.Transformation;
+import org.jetbrains.annotations.Nullable;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
@@ -228,8 +229,10 @@ final class DisplayModel {
 
     private DisplayModel(AbstractCustomBlock definition, List<Element> elements, List<DisplayAnimation> animations, int viewDistance,
                          int viewAbove, int viewBelow, List<Condition> visibleIf, byte[] varying, LookAt lookAt, boolean[] composesLook, boolean[] carried,
-                         Object carrierType, float lift, Spin spin, NmsBridge nms) {
+                         Object carrierType, float lift, Spin spin, float @Nullable [] filled, NmsBridge nms) {
         this.spin = spin;
+        this.filled = filled;
+        this.viewRanges = viewRanges(nms, elements);
         this.varying = varying;
         this.deltaParts = loopParts(animations, varying, lookAt, elements.size(), true);
         this.loopParts = loopParts(animations, varying, lookAt, elements.size(), false);
@@ -330,6 +333,8 @@ final class DisplayModel {
         this.lift = model.lift;
         this.rootReach = model.rootReach;
         this.spin = model.spin;
+        this.filled = model.filled;
+        this.viewRanges = model.viewRanges;
         // as worked out on the animations as written
         this.rootedLoops = model.rootedLoops;
         this.idleLoops = model.idleLoops;
@@ -968,8 +973,11 @@ final class DisplayModel {
         }
         boolean[] composes = composesLook(read, look, elements);
         float lift = carried == null ? 0f : lift(read);
-        return new DisplayModel(definition, List.copyOf(withCullingBox(nms, elements, read, look, composes, carried, lift)), read, viewDistance, viewAbove,
-                viewBelow, visibleIf, varying, look, composes, carried, carrierType, lift, spin(nms, spinSection, elements, problems), nms);
+        float[] filled = {Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
+        List<Element> boxed = List.copyOf(withCullingBox(nms, elements, read, look, composes, carried, lift, filled));
+        Spin spin = spin(nms, spinSection, elements, problems);
+        return new DisplayModel(definition, boxed, read, viewDistance, viewAbove,
+                viewBelow, visibleIf, varying, look, composes, carried, carrierType, lift, spin, elements.isEmpty() ? null : filled(filled, boxed, read, spin), nms);
     }
 
     /**
@@ -1081,6 +1089,21 @@ final class DisplayModel {
     }
 
     private float[] bounds;
+    private final float @Nullable [] filled;
+    /**
+     * For each part, the view range it is drawn with (how far, in 64 blocks, a client draws it), -1 for one that is not to be hidden
+     * behind walls: it draws nothing, or it is made to be seen through them (an outline, a text shown through blocks).
+     */
+    final float[] viewRanges;
+
+    private static float[] viewRanges(NmsBridge nms, List<Element> elements) {
+        float[] ranges = new float[elements.size()];
+        for (int i = 0; i < ranges.length; i++) {
+            Element element = elements.get(i);
+            ranges[i] = !element.drawn() || nms.showsThroughWalls(element.data()) ? -1f : nms.viewRange(element.data());
+        }
+        return ranges;
+    }
 
     /**
      * The box that holds what the model draws at rest: its smallest corner, then its largest (x, y, z each), in
@@ -1257,9 +1280,11 @@ final class DisplayModel {
      *                 poses in it are turned too
      * @param lift     how much higher the carrier stands than the model: the parts riding it are drawn that much lower
      *                 than their entity
+     * @param filled   receives the box that holds all the parts in all their poses (see {@link #filled()}); its first number is not
+     *                 one when the poses of a part cannot be followed
      */
     private static List<Element> withCullingBox(NmsBridge nms, List<Element> elements, List<DisplayAnimation> animations, LookAt lookAt,
-                                                boolean[] composes, boolean[] carried, float lift) {
+                                                boolean[] composes, boolean[] carried, float lift, float[] filled) {
         List<Element> boxed = new ArrayList<>(elements.size());
         org.joml.Vector3f[][] necks = necks(animations, lookAt, composes);
         for (int part = 0; part < elements.size(); part++) {
@@ -1272,6 +1297,7 @@ final class DisplayModel {
             float[] reach = {0, -Float.MAX_VALUE, Float.MAX_VALUE};
             boolean followed = true;
             reach(element, element.transformation(), reach);
+            filled(element, element.transformation(), filled);
             if (lookAt != null && lookAt.turns(part)) {
                 // the turns towards the players: as far as they go each way, and on the way
                 List<Transformation> bases = new ArrayList<>();
@@ -1295,7 +1321,9 @@ final class DisplayModel {
                 for (int b = 0; b < bases.size(); b++) {
                     for (int yaw = -2; yaw <= 2; yaw++) {
                         for (int pitch = -2; pitch <= 2; pitch++) {
-                            reach(element, LookAt.turned(bases.get(b), lookAt.turn(lookAt.maxYaw * yaw / 2f, lookAt.maxPitch * pitch / 2f), around.get(b)), reach);
+                            Transformation turned = LookAt.turned(bases.get(b), lookAt.turn(lookAt.maxYaw * yaw / 2f, lookAt.maxPitch * pitch / 2f), around.get(b));
+                            reach(element, turned, reach);
+                            filled(element, turned, filled);
                         }
                     }
                 }
@@ -1328,9 +1356,14 @@ final class DisplayModel {
                 }
                 for (int i = 1; i < path.size(); i++) {
                     for (int step = 1; step <= INTERPOLATION_STEPS; step++) {
-                        reach(element, between(path.get(i - 1), path.get(i), step / (float) INTERPOLATION_STEPS), reach);
+                        Transformation passed = between(path.get(i - 1), path.get(i), step / (float) INTERPOLATION_STEPS);
+                        reach(element, passed, reach);
+                        filled(element, passed, filled);
                     }
                 }
+            }
+            if (!followed) {
+                filled[0] = Float.NaN;
             }
             // a part riding the carrier stands where it stands: it cannot be lowered, it is drawn at all times; it is
             // drawn as much lower than its entity as the carrier stands higher than the model
@@ -1352,6 +1385,82 @@ final class DisplayModel {
                     element.drawn(), element.shape(), element.billboard(), nms.withCullingBox(element.data(), width, height), sink, element.body()));
         }
         return boxed;
+    }
+
+    /**
+     * The box that holds what the model draws, at rest and all along its animations: its smallest corner, then its largest (x, y, z
+     * each), in blocks around the entity. Null when it cannot be known: a part whose poses cannot be followed, or summoned turned another
+     * way than the others.
+     */
+    float @Nullable [] filled() {
+        return this.filled;
+    }
+
+    /**
+     * Widens the box of all that a model draws to hold a part in a pose, as it is really drawn (see {@link Element#body()}).
+     */
+    private static void filled(Element element, Transformation pose, float[] box) {
+        org.joml.Matrix4f matrix = new org.joml.Matrix4f().translate(pose.getTranslation()).rotate(pose.getLeftRotation())
+                .scale(pose.getScale()).rotate(pose.getRightRotation());
+        float[] body = element.body();
+        float near = body[2];
+        float far = body[5];
+        if (far - near < 2 * PIXEL) {
+            // a sprite, or an item that is only taken for one here (a carpet, an azalea): as deep as its other sides are wide, but no
+            // deeper than a block of its own size (a sprite stretched along its thickness stays thin)
+            org.joml.Vector3f scale = pose.getScale();
+            float half = 0.5f * Math.min(1f, Math.max(Math.abs(scale.x), Math.abs(scale.y)) / Math.max(1.0E-6f, Math.abs(scale.z)));
+            near = Math.min(near, -half);
+            far = Math.max(far, half);
+        }
+        org.joml.Vector3f corner = new org.joml.Vector3f();
+        for (int i = 0; i < 8; i++) {
+            matrix.transformPosition(corner.set((i & 1) == 0 ? body[0] : body[3], (i & 2) == 0 ? body[1] : body[4], (i & 4) == 0 ? near : far));
+            float x = 0;
+            float y = 0;
+            if (element.billboard() == BILLBOARD_ALL) {
+                // turned on every axis around the entity
+                x = y = corner.length();
+            } else if (element.billboard() == BILLBOARD_VERTICAL) {
+                x = (float) Math.sqrt(corner.x * corner.x + corner.z * corner.z);
+            }
+            box[0] = Math.min(box[0], x > 0 ? -x : corner.x);
+            box[1] = Math.min(box[1], y > 0 ? -y : corner.y);
+            box[2] = Math.min(box[2], x > 0 ? -x : corner.z);
+            box[3] = Math.max(box[3], x > 0 ? x : corner.x);
+            box[4] = Math.max(box[4], y > 0 ? y : corner.y);
+            box[5] = Math.max(box[5], x > 0 ? x : corner.z);
+        }
+    }
+
+    /**
+     * What {@link #filled()} answers, from the box of the parts in their poses.
+     */
+    private static float @Nullable [] filled(float[] box, List<Element> elements, List<DisplayAnimation> animations, @Nullable Spin spin) {
+        if (!(box[0] <= box[3])) {
+            return null;
+        }
+        Element first = elements.get(0);
+        for (Element element : elements) {
+            if (element.drawn() && (element.yaw() != first.yaw() || element.pitch() != first.pitch())) {
+                return null;
+            }
+        }
+        float[] all = box.clone();
+        if (spin != null) {
+            // it turns around the vertical axis
+            float aside = (float) Math.hypot(Math.max(-all[0], all[3]), Math.max(-all[2], all[5]));
+            all[0] = all[2] = -aside;
+            all[3] = all[5] = aside;
+        }
+        // the whole model goes that far, a curve a little further
+        float goes = rootReach(animations);
+        goes += goes > 0 ? CurveFitter.UNDER_FLOOR : 0;
+        for (int i = 0; i < 3; i++) {
+            all[i] -= goes;
+            all[i + 3] += goes;
+        }
+        return all;
     }
 
     /**

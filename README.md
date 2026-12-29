@@ -68,6 +68,14 @@ The frames of a loop only send each part what changed since the previous frame t
 
 When an animation that also moves parts of a loop ends (a click, one played for a player alone) or is stopped, those parts glide back to where the loop has them. A part the loop shows while the animation left it hidden (scaled down to nothing, below 0.004 block), or hides while it was shown, changes at once instead, where the loop has it, and waits there for the next frame of the loop that moves it: gliding would grow it or shrink it in front of the player, and an object swapped with its double with the enchantment glint would be seen twice. A part the loop itself grows out of nothing or shrinks away at that moment keeps gliding.
 
+## Behind walls
+
+The game of a player stops drawing the blocks that walls hide from him (`hide-behind-walls` in `config.yml`, `true` by default, read again at `/bdc reload`). In a base with many rooms, half of the parts or more were drawn for nothing. It needs DivineMC with `network.raytrace-entity-culling` enabled in `divinemc.yml`, whose settings also hold for the custom blocks; on another server everything is drawn.
+
+- The server looks for the box each block draws in, its animations included, from the player's eyes, from where his third person camera may be, and from the places he can have reached in the time of his ping: a block is drawn again before he turns the corner that hid it.
+- A hidden block keeps its entities on the client, only how far they are drawn goes to nothing: it is back at once, its animations where they are.
+- Never hidden: glowing parts, texts seen through blocks, models shown by other plugins, a model whose parts are summoned turned different ways, and everything for a spectator or a Bedrock player.
+
 ## Reduced effects
 
 `/bdc effects reduce <player>` lightens the game of one player, for a small computer or a slow connection; `/bdc effects full <player>` gives him everything back. Permission `bdc.command.effects`. The choice is kept with the player and applies at once, without reconnecting. Run from the console, a success says nothing: the plugin whose button he clicked tells him.

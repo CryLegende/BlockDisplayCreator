@@ -819,6 +819,15 @@ final class NmsBridge {
         private final Object leftRotationAccessor;
         private final Object scaleAccessor;
         private final Object rightRotationAccessor;
+        /**
+         * What hides a block behind walls needs, and nothing else: null on a server that names them otherwise, where every block is drawn.
+         */
+        @Nullable
+        private final Object sharedFlagsAccessor;
+        @Nullable
+        private final Object textFlagsAccessor;
+        @Nullable
+        private final Object viewRangeAccessor;
         private final Object widthAccessor;
         private final Object heightAccessor;
         private final Object brightnessAccessor;
@@ -862,11 +871,14 @@ final class NmsBridge {
             this.scaleAccessor = accessor(display, "DATA_SCALE_ID");
             this.rightRotationAccessor = accessor(display, "DATA_RIGHT_ROTATION_ID");
 
+            this.viewRangeAccessor = accessorOrNull(display.getName(), "DATA_VIEW_RANGE_ID", server);
             this.widthAccessor = accessor(display, "DATA_WIDTH_ID");
             this.heightAccessor = accessor(display, "DATA_HEIGHT_ID");
             this.brightnessAccessor = accessor(display, "DATA_BRIGHTNESS_OVERRIDE_ID");
             this.itemAccessor = accessor(Class.forName("net.minecraft.world.entity.Display$ItemDisplay", true, server), "DATA_ITEM_STACK_ID");
             this.noItem = Class.forName("net.minecraft.world.item.ItemStack", true, server).getField("EMPTY").get(null);
+            this.sharedFlagsAccessor = accessorOrNull("net.minecraft.world.entity.Entity", "DATA_SHARED_FLAGS_ID", server);
+            this.textFlagsAccessor = accessorOrNull("net.minecraft.world.entity.Display$TextDisplay", "DATA_STYLE_FLAGS_ID", server);
 
             Class<?> accessor = Class.forName("net.minecraft.network.syncher.EntityDataAccessor", true, server);
             Class<?> value = Class.forName("net.minecraft.network.syncher.SynchedEntityData$DataValue", true, server);
@@ -879,6 +891,36 @@ final class NmsBridge {
             this.scaleId = (Integer) this.accessorId.invoke(this.scaleAccessor);
             this.leftRotationId = (Integer) this.accessorId.invoke(this.leftRotationAccessor);
             this.rightRotationId = (Integer) this.accessorId.invoke(this.rightRotationAccessor);
+        }
+
+        @Nullable
+        private static Object accessorOrNull(String type, String name, ClassLoader server) {
+            try {
+                return accessor(Class.forName(type, true, server), name);
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                return null;
+            }
+        }
+
+        /**
+         * What these synced values give a field, null when they do not.
+         */
+        @Nullable
+        Object value(List<?> values, @Nullable Object accessor) {
+            if (accessor == null) {
+                return null;
+            }
+            try {
+                Object id = this.accessorId.invoke(accessor);
+                for (Object value : values) {
+                    if (id.equals(this.valueId.invoke(value))) {
+                        return this.valueOf.invoke(value);
+                    }
+                }
+            } catch (ReflectiveOperationException e) {
+                // as if they did not
+            }
+            return null;
         }
 
         /**
@@ -1216,6 +1258,46 @@ final class NmsBridge {
             return DisplayModel.WHOLE_POSE | DisplayModel.DURATION;
         }
     }
+
+    /**
+     * The synced value that sets how far a display entity is drawn (1 for 64 blocks), or null on a server that does not allow it.
+     */
+    @Nullable
+    List<?> viewRangeValue(float range) {
+        if (this.poses == null || this.poses.viewRangeAccessor == null || this.poses.sharedFlagsAccessor == null || this.poses.textFlagsAccessor == null) {
+            return null;
+        }
+        try {
+            return List.of(this.poses.createValue.invoke(null, this.poses.viewRangeAccessor, range));
+        } catch (ReflectiveOperationException e) {
+            return null;
+        }
+    }
+
+    /**
+     * How far a display entity with these synced values is drawn: 1 when they do not say it.
+     */
+    float viewRange(List<?> values) {
+        Object range = this.poses == null ? null : this.poses.value(values, this.poses.viewRangeAccessor);
+        return range instanceof Float given ? given : 1f;
+    }
+
+    /**
+     * Whether an entity with these synced values is seen through blocks: it glows, or its text is shown through them.
+     */
+    boolean showsThroughWalls(List<?> values) {
+        if (this.poses == null) {
+            return false;
+        }
+        return this.poses.value(values, this.poses.sharedFlagsAccessor) instanceof Byte flags && (flags & GLOWING) != 0
+                || this.poses.value(values, this.poses.textFlagsAccessor) instanceof Byte style && (style & SEE_THROUGH) != 0;
+    }
+
+    /**
+     * The flag of a glowing entity, among those every entity has, and that of a text seen through blocks, among those of its style.
+     */
+    private static final byte GLOWING = 0x40;
+    private static final byte SEE_THROUGH = 0x02;
 
     /**
      * The synced values of a display entity, completed with a culling box of the given size around and above its

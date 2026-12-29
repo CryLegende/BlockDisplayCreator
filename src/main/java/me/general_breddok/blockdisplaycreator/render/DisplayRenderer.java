@@ -283,6 +283,11 @@ public final class DisplayRenderer implements Listener {
         final Player player;
         final Set<PlacedDisplay> shown = new HashSet<>();
         /**
+         * What walls hide from him among them, null when nothing is hidden behind walls.
+         */
+        @Nullable
+        WallVeil veil;
+        /**
          * The blocks in range whose model has a {@code display.visible-if}, shown or not: their conditions are
          * checked again every second.
          */
@@ -1852,6 +1857,11 @@ public final class DisplayRenderer implements Listener {
         if (placed.viewers.isEmpty()) {
             return;
         }
+        for (Viewer viewer : placed.viewers) {
+            if (viewer.veil != null) {
+                viewer.veil.moved(placed);
+            }
+        }
         List<DisplayModel.Element> elements = placed.model.elements;
         List<Object> packets = new ArrayList<>(elements.size() * 2 + 1);
         double[] carrier = null;
@@ -2794,6 +2804,13 @@ public final class DisplayRenderer implements Listener {
         }
         this.placesNanos += System.nanoTime() - animated;
         Costs.end(Costs.Part.PLAYERS, places);
+        long walls = Costs.begin();
+        for (Viewer viewer : this.viewers.values()) {
+            if (viewer.veil != null) {
+                veil(viewer);
+            }
+        }
+        Costs.end(Costs.Part.WALLS, walls);
         if (this.anyConditional) {
             long costs = Costs.begin();
             for (Viewer viewer : this.viewers.values()) {
@@ -2806,6 +2823,22 @@ public final class DisplayRenderer implements Listener {
         if (this.tick % REGISTRY_SAVE_PERIOD == 0 && (this.registryDirty || this.plugin.getIslandDecorations() != null && this.plugin.getIslandDecorations().isDirty())) {
             this.registryDirty = false;
             saveRegistry(false);
+        }
+    }
+
+    /**
+     * Has the client of a player stop drawing what walls now hide from him, and draw again what they no longer do.
+     */
+    private void veil(Viewer viewer) {
+        try {
+            viewer.veil.tick(this.nms, viewer);
+        } catch (RuntimeException | LinkageError e) {
+            // everything is drawn, as without it; said once, it would come back
+            viewer.veil.lift(this.nms, viewer);
+            viewer.veil = null;
+            if (this.reportedModels.add("walls " + e)) {
+                this.plugin.getLogger().log(Level.WARNING, "Could not hide from " + viewer.player.getName() + " the custom blocks behind walls", e);
+            }
         }
     }
 
@@ -3810,6 +3843,9 @@ public final class DisplayRenderer implements Listener {
         placed.viewers.remove(viewer);
         viewer.strays.remove(placed);
         viewer.forgetNear(placed);
+        if (viewer.veil != null) {
+            viewer.veil.changed();
+        }
         if (placed.viewers.isEmpty()) {
             this.looping.remove(placed);
             this.spinning.remove(placed);
@@ -4093,6 +4129,9 @@ public final class DisplayRenderer implements Listener {
      */
     private void attach(Viewer viewer, PlacedDisplay placed) {
         placed.viewers.add(viewer);
+        if (viewer.veil != null) {
+            viewer.veil.drawn(placed);
+        }
         // his client holds the parts at rest: the next frame of each loop goes whole (the packets below say it too)
         placed.unsureAll();
         if (placed.hitbox != null) {
@@ -5529,6 +5568,9 @@ public final class DisplayRenderer implements Listener {
             viewer.shown.remove(placed);
             viewer.strays.remove(placed);
             viewer.forgetNear(placed);
+            if (viewer.veil != null) {
+                viewer.veil.changed();
+            }
         }
         placed.viewers.clear();
         return viewers;
@@ -5550,6 +5592,9 @@ public final class DisplayRenderer implements Listener {
             }
         }
         viewer.shown.clear();
+        if (viewer.veil != null) {
+            viewer.veil.clear();
+        }
         viewer.guarded.clear();
         viewer.withheld.clear();
         viewer.strays.clear();
@@ -5569,6 +5614,14 @@ public final class DisplayRenderer implements Listener {
             viewer = new Viewer(player);
             viewer.reduced = this.plugin.getReducedEffects().isReduced(player.getUniqueId());
             this.viewers.put(player.getUniqueId(), viewer);
+        }
+        if (viewer.veil != null && !(BooleanConfigValue.HIDE_BEHIND_WALLS && viewer.veil.isCurrent(this.plugin, player))) {
+            viewer.veil.lift(this.nms, viewer);
+            viewer.veil = null;
+        }
+        if (viewer.veil == null && BooleanConfigValue.HIDE_BEHIND_WALLS) {
+            // asked again while the server says nothing: it may start looking through walls at any time
+            viewer.veil = WallVeil.of(this.plugin, player);
         }
         Location location = player.getLocation(this.placeHere);
         World world = location.getWorld();
@@ -5618,6 +5671,9 @@ public final class DisplayRenderer implements Listener {
                 }
                 leaving.add(placed);
             }
+        }
+        if (leaving != null && viewer.veil != null) {
+            viewer.veil.changed();
         }
         if (!viewer.withheld.isEmpty()) {
             // the blocks held back from him that are now out of his range are no longer checked

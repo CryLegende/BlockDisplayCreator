@@ -66,6 +66,12 @@ animation-frame-deltas: true
 #back (applies at the next /bdc reload).   By def true
 loop-distance-freeze: true
 
+#If set to true, the game of a player stops drawing the custom blocks that walls hide from him: it has less to draw in a base with many
+#rooms. They are drawn again before he turns the corner, the earlier the higher his ping. What is made to be seen through blocks (glowing
+#parts, see-through texts) still is. Needs DivineMC with network.raytrace-entity-culling enabled in divinemc.yml, whose settings also hold
+#for the custom blocks; everything is drawn on another server. Read again at /bdc reload.   By def true
+hide-behind-walls: true
+
 #A player who asked for fewer effects (/bdc effects reduce <player>, full for all of them again; kept with him, permission
 #bdc.command.effects, placeholder %customblock_effects%: full or reduced) has a lighter game: the loops of the models are not
 #sent to him, each model stays as it is at rest (a loop without a distance that shows and hides texts goes on), and the

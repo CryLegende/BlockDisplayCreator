@@ -1020,6 +1020,33 @@ final class PlacedDisplay {
     }
 
     /**
+     * The box of the world that holds what the block draws, at rest and all along its animations: its smallest corner, then its largest.
+     * Null when it cannot be known (see {@link DisplayModel#filled()}).
+     */
+    double @org.jetbrains.annotations.Nullable [] filled() {
+        float[] box = this.model.filled();
+        if (box == null) {
+            return null;
+        }
+        double[] pose = pose(this.model.elements.get(0).pitch());
+        org.joml.Quaterniond turned = orientation(pose[3], pose[4]);
+        double scale = scale();
+        double[] filled = {Double.MAX_VALUE, Double.MAX_VALUE, Double.MAX_VALUE, -Double.MAX_VALUE, -Double.MAX_VALUE, -Double.MAX_VALUE};
+        org.joml.Vector3d corner = new org.joml.Vector3d();
+        for (int i = 0; i < 8; i++) {
+            turned.transform(corner.set((i & 1) == 0 ? box[0] : box[3], (i & 2) == 0 ? box[1] : box[4], (i & 4) == 0 ? box[2] : box[5]).mul(scale));
+            corner.add(pose[0], pose[1], pose[2]);
+            filled[0] = Math.min(filled[0], corner.x);
+            filled[1] = Math.min(filled[1], corner.y);
+            filled[2] = Math.min(filled[2], corner.z);
+            filled[3] = Math.max(filled[3], corner.x);
+            filled[4] = Math.max(filled[4], corner.y);
+            filled[5] = Math.max(filled[5], corner.z);
+        }
+        return filled;
+    }
+
+    /**
      * How an entity turned by a yaw and a pitch (degrees) is oriented: the yaw about the vertical axis, then the
      * pitch about the entity's own X axis.
      */

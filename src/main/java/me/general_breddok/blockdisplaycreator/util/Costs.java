@@ -36,6 +36,10 @@ public final class Costs {
         PLAYERS("players"),
         FRAMES("frames"),
         VISIBLE_IF("visible-if"),
+        /**
+         * What walls hide from the players.
+         */
+        WALLS("walls"),
         SENDING("sending"),
         RELOAD("reload"),
         COUNTS("island counts"),
