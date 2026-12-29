@@ -2232,9 +2232,10 @@ final class PlacedDisplay {
      * @param lowered whether it stands lower than the block: a client lights an entity where it stands, this one keeps the light of the block
      */
     private List<?> restValues(NmsBridge nms, int part, double[] pose, boolean lowered, Light light) {
-        if (this.stance == null) {
-            DisplayModel.Element element = this.model.elements.get(part);
-            List<?> data = upright(element) ? element.upright() : hung(nms, element);
+        DisplayModel.Element element = this.model.elements.get(part);
+        boolean upright = element.upright() != null && this.fixedPose == null && pose[4] == 0;
+        if (this.stance == null || !upright) {
+            List<?> data = upright ? element.upright() : hung(nms, part);
             if (lowered) {
                 light.read(pose);
                 data = nms.litValues(data, light.blocks, light.sky);
@@ -2256,17 +2257,20 @@ final class PlacedDisplay {
      * The values of a part of a block that does not stand upright (hung on a wall, tipped), with the box of all the block draws as it
      * hangs: that of the model is around an axis that is no longer vertical.
      */
-    private List<?> hung(NmsBridge nms, DisplayModel.Element element) {
-        double[] filled = element.drawn() ? filled() : null;
-        if (filled == null) {
-            return element.data();
-        }
-        double[] pose = pose(element.pitch());
-        double scale = Math.max(1.0E-3, scale());
-        double aside = Math.max(Math.max(pose[0] - filled[0], filled[3] - pose[0]), Math.max(pose[2] - filled[2], filled[5] - pose[2]));
-        // for the size of the file: it is multiplied by that of the block afterwards, as those of a block that stands
-        float[] box = DisplayModel.cullingBox(new float[]{(float) (aside / scale), (float) ((filled[4] - pose[1]) / scale), (float) ((filled[1] - pose[1]) / scale)}, false);
+    private List<?> hung(NmsBridge nms, int part) {
+        DisplayModel.Element element = this.model.elements.get(part);
+        float[] filled = element.drawn() ? this.model.filled() : null;
+        float[] box = filled == null ? null : DisplayModel.hungBox(filled, pose(this.model.elements.get(0).pitch())[4], scale(),
+                this.model.carried(part) ? this.model.lift * scale() : 0);
         return box == null ? element.data() : nms.withCullingBox(element.data(), box[0], box[1]);
+    }
+
+    /**
+     * The box of a part as the block now stands, for a client that has it as it stood before.
+     */
+    List<?> boxValues(NmsBridge nms, int part) {
+        DisplayModel.Element element = this.model.elements.get(part);
+        return nms.boxValues(sent(nms, part, upright(element) ? element.upright() : hung(nms, part)));
     }
 
     /**

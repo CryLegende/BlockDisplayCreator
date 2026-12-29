@@ -1410,6 +1410,32 @@ final class DisplayModel {
     }
 
     /**
+     * The same for the parts of a block that does not stand upright (hung on a wall, tipped): a box that holds all the block draws,
+     * whichever way it is turned. Its width and its height for the size of the file, null when none holds it.
+     *
+     * @param filled the box of what the model draws (see {@link #filled()})
+     * @param pitch  how the block is tipped, in degrees
+     * @param size   what its size is multiplied by
+     * @param lift   how much further along the axis of the model the entity of the part stands, in blocks of the world
+     */
+    static float @Nullable [] hungBox(float[] filled, double pitch, double size, double lift) {
+        org.joml.Quaterniond tipped = PlacedDisplay.orientation(0, pitch);
+        double aside = 0;
+        double top = -Double.MAX_VALUE;
+        double bottom = Double.MAX_VALUE;
+        org.joml.Vector3d corner = new org.joml.Vector3d();
+        for (int i = 0; i < 8; i++) {
+            tipped.transform(corner.set(filled[(i & 1) == 0 ? 0 : 3], filled[(i & 2) == 0 ? 1 : 4], filled[(i & 4) == 0 ? 2 : 5]).mul(size));
+            aside = Math.max(aside, Math.hypot(corner.x, corner.z));
+            top = Math.max(top, corner.y);
+            bottom = Math.min(bottom, corner.y);
+        }
+        float[] box = cullingBox(new float[]{(float) (aside + lift), (float) (top + lift), (float) (bottom - lift)}, false);
+        // multiplied by the size of the block afterwards, unlike the room a client gives all around
+        return box == null ? null : new float[]{(float) (box[0] / size), (float) (box[1] / size)};
+    }
+
+    /**
      * The box that holds what the model draws, at rest and all along its animations: its smallest corner, then its largest (x, y, z
      * each), in blocks around the entity. Null when it cannot be known: a part whose poses cannot be followed, or summoned turned another
      * way than the others.

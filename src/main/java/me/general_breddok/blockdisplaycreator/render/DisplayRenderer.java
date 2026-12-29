@@ -1853,10 +1853,14 @@ public final class DisplayRenderer implements Listener {
      */
     synchronized void shift(PlacedDisplay placed, double x, double y, double z, double yaw, double pitch, double scale) {
         boolean resized = Math.abs(scale - placed.scale()) > 1.0E-9;
+        float summoned = placed.model == null || placed.model.elements.isEmpty() ? 0f : placed.model.elements.get(0).pitch();
+        double tipped = placed.pose(summoned)[4];
         placed.shift(x, y, z, yaw, pitch, scale);
         if (placed.viewers.isEmpty()) {
             return;
         }
+        // a box does not turn with its entity: it is another one for another size, or a block tipped otherwise
+        boolean boxed = resized || placed.pose(summoned)[4] != tipped;
         for (Viewer viewer : placed.viewers) {
             if (viewer.veil != null) {
                 viewer.veil.moved(placed);
@@ -1886,6 +1890,12 @@ public final class DisplayRenderer implements Listener {
                 packets.add(this.nms.teleportPacket(placed.entityIds[i], carrier[0], carrier[1], carrier[2], turned, (float) pose[4]));
             } else {
                 packets.add(this.nms.teleportPacket(placed.entityIds[i], pose[0], pose[1] - placed.sink(i), pose[2], turned, (float) pose[4]));
+            }
+            if (boxed && elements.get(i).drawn()) {
+                List<?> box = placed.boxValues(this.nms, i);
+                if (!box.isEmpty()) {
+                    packets.add(this.nms.dataPacket(placed.entityIds[i], box));
+                }
             }
             if ((resized || elements.get(i).sink() > 0) && this.nms.canAnimate()) {
                 // each part goes to its resting pose, multiplied by the new size, raised as much as it stands lower

@@ -68,4 +68,35 @@ class CullingBoxTest {
         }
         assertTrue(none < 3000, none + " without");
     }
+
+    @Test
+    void aBlockHungOrTippedIsHeldWhicheverWayItIsTurnedAndSized() {
+        Random random = new Random(5);
+        int none = 0;
+        for (int i = 0; i < 20000; i++) {
+            float[] filled = new float[6];
+            for (int side = 0; side < 3; side++) {
+                filled[side] = random.nextFloat() * 2 - 1.5f;
+                filled[side + 3] = filled[side] + random.nextFloat() * 2;
+            }
+            double pitch = i % 3 == 0 ? 90 : i % 3 == 1 ? -90 : random.nextDouble() * 180 - 90;
+            double size = 0.25 + random.nextDouble() * 3;
+            float[] box = DisplayModel.hungBox(filled, pitch, size, 0);
+            if (box == null) {
+                none++;
+                continue;
+            }
+            org.joml.Quaterniond turned = PlacedDisplay.orientation(random.nextDouble() * 360, pitch);
+            double half = box[0] * size / 2 + 0.5;
+            double from = Math.min(0, box[1] * size) - 0.5;
+            double to = Math.max(0, box[1] * size) + 0.5;
+            for (int k = 0; k < 8; k++) {
+                org.joml.Vector3d corner = turned.transform(new org.joml.Vector3d(filled[(k & 1) == 0 ? 0 : 3], filled[(k & 2) == 0 ? 1 : 4],
+                        filled[(k & 4) == 0 ? 2 : 5]).mul(size));
+                assertTrue(Math.abs(corner.x) <= half && Math.abs(corner.z) <= half && corner.y >= from && corner.y <= to,
+                        "corner " + corner + " out of " + half + ", " + from + " to " + to);
+            }
+        }
+        assertTrue(none < 12000, none + " without");
+    }
 }

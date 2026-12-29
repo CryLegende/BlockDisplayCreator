@@ -997,6 +997,27 @@ final class NmsBridge {
         }
 
         /**
+         * Among the synced values of a display entity, the box out of which a client stops drawing it: nothing by nothing without one,
+         * which a client takes for none.
+         */
+        List<?> box(List<?> values) throws ReflectiveOperationException {
+            Object widthId = this.accessorId.invoke(this.widthAccessor);
+            Object heightId = this.accessorId.invoke(this.heightAccessor);
+            Object width = null;
+            Object height = null;
+            for (Object value : values) {
+                Object id = this.valueId.invoke(value);
+                if (id.equals(widthId)) {
+                    width = value;
+                } else if (id.equals(heightId)) {
+                    height = value;
+                }
+            }
+            return List.of(width != null ? width : this.createValue.invoke(null, this.widthAccessor, 0f),
+                    height != null ? height : this.createValue.invoke(null, this.heightAccessor, 0f));
+        }
+
+        /**
          * The synced values of a display entity with its size multiplied: the translation and the scale of its
          * transformation, and the box it is culled by. A scale left out (the default one) is given.
          */
@@ -1311,6 +1332,20 @@ final class NmsBridge {
             return this.poses.withCullingBox(values, width, height);
         } catch (ReflectiveOperationException e) {
             return values;
+        }
+    }
+
+    /**
+     * Among the synced values of a display entity, its culling box. Empty on a server that does not allow one.
+     */
+    List<?> boxValues(List<?> values) {
+        if (this.poses == null) {
+            return List.of();
+        }
+        try {
+            return this.poses.box(values);
+        } catch (ReflectiveOperationException e) {
+            return List.of();
         }
     }
 
