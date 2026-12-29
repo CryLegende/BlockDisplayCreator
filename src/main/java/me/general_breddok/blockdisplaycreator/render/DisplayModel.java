@@ -1365,26 +1365,48 @@ final class DisplayModel {
             if (!followed) {
                 filled[0] = Float.NaN;
             }
-            // a part riding the carrier stands where it stands: it cannot be lowered, it is drawn at all times; it is
-            // drawn as much lower than its entity as the carrier stands higher than the model
+            // a part riding the carrier stands where it stands: it cannot be lowered; it is drawn as much lower than its entity as
+            // the carrier stands higher than the model
             boolean riding = carried != null && carried[part];
             if (riding && lift > 0) {
                 reach[1] -= lift;
                 reach[2] -= lift;
             }
-            float sink = reach[2] < -0.5f ? (float) Math.ceil((-reach[2] - 0.5f) * 16f + 1f) / 16f : 0f;
-            float top = reach[1] + sink;
-            if (!followed || sink > MAX_SINK || top <= 0 || !nms.canAnimate() && sink > 0 || riding && sink > 0) {
+            float[] box = followed ? cullingBox(reach, nms.canAnimate() && !riding) : null;
+            if (box == null) {
                 boxed.add(element);
                 continue;
             }
-            // the box starts at the entity: what little goes under it is covered by the room given all around
-            float width = reach[0] * 2.2f + 1.5f;
-            float height = top * 1.1f + 0.75f;
             boxed.add(new Element(element.type(), element.data(), element.yaw(), element.pitch(), element.transformation(), element.block(),
-                    element.drawn(), element.shape(), element.billboard(), nms.withCullingBox(element.data(), width, height), sink, element.body()));
+                    element.drawn(), element.shape(), element.billboard(), nms.withCullingBox(element.data(), box[0], box[1]), box[2], element.body()));
         }
         return boxed;
+    }
+
+    /**
+     * How far above its entity a part may go for a box that hangs under it: within the half block of room clients add all around.
+     */
+    private static final float ROOM = 0.4f;
+
+    /**
+     * The box out of which a client stops drawing a part: its width, its height, and how much lower than the block the entity stands for it.
+     * Null when none holds the part: it goes both above and under an entity that cannot be lowered.
+     * <p>
+     * A client draws the box from the entity up. A part that goes under it is lowered, with what little is left covered by the room given
+     * all around. When it cannot be, or is too thin to come out above its entity, the box hangs: the client puts the two ends of a height in
+     * order, so one below zero goes down from the entity.
+     *
+     * @param reach  the radius of what the part draws around the vertical axis of its entity, the height of its top and that of its bottom
+     * @param lowers whether the entity can stand lower than the block
+     */
+    static float @Nullable [] cullingBox(float[] reach, boolean lowers) {
+        float width = reach[0] * 2.2f + 1.5f;
+        float sink = reach[2] < -0.5f ? (float) Math.ceil((-reach[2] - 0.5f) * 16f + 1f) / 16f : 0f;
+        float top = reach[1] + sink;
+        if (top > 0 && sink <= MAX_SINK && (sink == 0 || lowers)) {
+            return new float[]{width, top * 1.1f + 0.75f, sink};
+        }
+        return reach[1] <= ROOM ? new float[]{width, reach[2] * 1.1f - 0.75f, 0f} : null;
     }
 
     /**

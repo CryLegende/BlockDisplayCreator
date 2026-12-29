@@ -212,7 +212,7 @@ sound:
 #  step: 40
 
 #Settings of the frames that move the whole model (root, see the animations above).   The field may be missing
-#The parts ride an invisible display, which those frames move. A part riding it that goes lower than half a block under the block is drawn at all times.
+#The parts ride an invisible display, which those frames move. A part riding it that goes both above the block and lower than half a block under it is drawn at all times: leave it out (exclude) when it need not move.
 #When frames take the model under its floor (a crouch before a jump, a landing), that display stands as much higher and the parts as much lower
 #on it: they are drawn where the frames put them, with the light of the place the model stands in, never black from the ground under it.
 #root-motion:
