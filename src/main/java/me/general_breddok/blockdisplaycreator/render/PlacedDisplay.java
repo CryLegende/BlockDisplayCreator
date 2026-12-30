@@ -10,6 +10,7 @@ import org.bukkit.entity.Player;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -233,7 +234,12 @@ final class PlacedDisplay {
      */
     void rehearse(DisplayModel model, NmsBridge nms) {
         bind(model, new int[model.elements.size()], model.hasCarrier() ? 0 : -1);
-        spawnPacket(nms, null, 0, model.spin != null ? 0f : Float.NaN);
+        spawnPacket(nms, null, 0, model.spin != null ? 0 : STILL);
+        if (model.spin != null && model.spin.wheel()) {
+            wheelPacket(nms, false, 0);
+            wheelPacket(nms, true, 0);
+            wheelPoses(nms, 0, 0);
+        }
         for (int a = 0; a < model.animations.size(); a++) {
             try {
                 rehearse(nms, a);
@@ -288,6 +294,7 @@ final class PlacedDisplay {
         this.rootGlideFroms = new long[model.animations.size()][][];
         this.carrierFrom = null;
         this.spawnPacket = null;
+        this.wheelPackets = null;
         this.removePacket = null;
 
         int animations = model.animations.size();
@@ -964,10 +971,13 @@ final class PlacedDisplay {
     /**
      * Synced values of an entity of the block, as its clients are sent them: multiplied by the size of the block,
      * raised by as much as the entity stands lower than the block, and lowered by as much as the carrier it rides
-     * stands higher than the model ({@link DisplayModel#lift}).
+     * stands higher than the model ({@link DisplayModel#lift}); turned back as much as its entity is, for a part of a wheel.
      */
     List<?> sent(NmsBridge nms, int part, List<?> values) {
         DisplayModel.Element element = this.model.elements.get(part);
+        if (wheeled(part)) {
+            values = nms.turnedValues(values, this.model.spin.setting(this.model.spin.late(part)));
+        }
         if (element.sink() > 0 && upright(element)) {
             values = nms.raisedValues(values, element.sink());
         }
@@ -1251,6 +1261,7 @@ final class PlacedDisplay {
         this.shift[5] = scale;
         this.stance = this.model == null ? null : this.model.stance(way());
         this.spawnPacket = null;
+        this.wheelPackets = null;
         this.lookCentre = null;
         this.lookBack = null;
         this.lowered = null;
@@ -2128,15 +2139,21 @@ final class PlacedDisplay {
      * @param glide  the glide the carrier is given for its teleports
      */
     Object spawnPacket(NmsBridge nms, org.joml.Vector3f offset, int glide) {
-        return spawnPacket(nms, offset, glide, Float.NaN);
+        return spawnPacket(nms, offset, glide, STILL);
     }
 
     /**
-     * @param spin how far its {@code spin} has turned its spinning parts, in degrees, NaN for not at all: they are
+     * The tick of a block whose {@code spin} does not turn its parts.
+     */
+    static final long STILL = Long.MIN_VALUE;
+
+    /**
+     * @param tick the tick its {@code spin} has turned its spinning parts to, {@link #STILL} for not at all: they are
      *             created turned so, and given the glide of the spin
      */
-    Object spawnPacket(NmsBridge nms, org.joml.Vector3f offset, int glide, float spin) {
-        boolean spinning = !Float.isNaN(spin) && this.model.spin != null;
+    Object spawnPacket(NmsBridge nms, org.joml.Vector3f offset, int glide, long tick) {
+        Spin spin = this.model.spin;
+        boolean spinning = tick != STILL && spin != null;
         unsureAll();
         if (!this.model.hasCarrier() && !spinning) {
             return spawnPacket(nms);
@@ -2154,17 +2171,23 @@ final class PlacedDisplay {
             double[] pose = pose(element.pitch());
             boolean riding = this.model.carried(i);
             double sink = riding ? 0 : sink(i);
-            boolean turning = spinning && this.model.spin.turns(i);
-            float yaw = (float) pose[3] + (turning ? spin : 0);
+            boolean turning = spinning && spin.turns(i);
+            boolean wheel = turning && spin.wheel();
+            float[] facing = facing(i, pose);
+            float yaw = facing[0] + (turning && !wheel ? spin.angle(tick) : 0);
             packets.add(nms.spawnPacket(this.entityIds[i], riding ? at[0] : pose[0], riding ? at[1] : pose[1] - sink,
-                    riding ? at[2] : pose[2], (float) pose[4], yaw, element.type()));
+                    riding ? at[2] : pose[2], wheel ? spin.pitch(spin.late(i), tick) : facing[1], yaw, element.type()));
             if (turning) {
                 // a client glides the rotations of the spin over the time between two
-                packets.add(nms.dataPacket(this.entityIds[i], nms.teleportDurationValues(this.model.spin.step)));
+                packets.add(nms.dataPacket(this.entityIds[i], nms.teleportDurationValues(wheel ? spin.left(spin.late(i), tick) : spin.step)));
             }
             List<?> data = restValues(nms, i, pose, sink > 0, light);
             if (!data.isEmpty()) {
                 packets.add(nms.dataPacket(this.entityIds[i], data));
+            }
+            if (wheel) {
+                // on its way
+                packets.add(nms.rotationPacket(this.entityIds[i], yaw, spin.next(spin.late(i), tick)));
             }
         }
         if (at != null) {
@@ -2182,6 +2205,164 @@ final class PlacedDisplay {
      */
     boolean spins() {
         return this.model.spin != null && loops() && Math.abs(pose(this.model.elements.get(0).pitch())[4]) < 1.0E-6;
+    }
+
+    /**
+     * Whether a part is one of a wheel that stands on its block: its entity is turned and tilted for the axis of the wheel, and what it
+     * is sent is turned back as much. On a wall or tipped, it is drawn as any other part.
+     */
+    boolean wheeled(int part) {
+        Spin spin = this.model.spin;
+        return spin != null && spin.wheel() && spin.turns(part) && Math.abs(pose(this.model.elements.get(0).pitch())[4]) < 1.0E-6;
+    }
+
+    /**
+     * How the entity of a part is turned when nothing turns the part: its yaw, then its pitch.
+     *
+     * @param pose that of the block for this part (see {@link #pose})
+     */
+    float[] facing(int part, double[] pose) {
+        if (!wheeled(part)) {
+            return new float[]{(float) pose[3], (float) pose[4]};
+        }
+        Spin spin = this.model.spin;
+        return new float[]{(float) pose[3] + spin.yaw(), spin.restPitch(spin.late(part))};
+    }
+
+    /**
+     * What sends the parts of a wheel further, for each glide of their half turn: those that come back a quarter of a turn from the others,
+     * then the others. The first one takes them back to where they were half a turn earlier. Always the same as long as the block stands
+     * there.
+     */
+    private Object[][] wheelPackets;
+
+    /**
+     * The players who came to see a wheel in the middle of a glide of these parts, and got the rest of it: the next one lasts longer. Those
+     * that come back a quarter of a turn from the others, then the others. Null until a wheel is seen.
+     */
+    @org.jetbrains.annotations.Nullable
+    private List<Set<DisplayRenderer.Viewer>> midway;
+
+    /**
+     * The packet that sends the parts of a wheel further at the tick one of their glides ends (see {@link Spin#left}).
+     *
+     * @param late those that come back a quarter of a turn from the others
+     * @return null when the wheel has none of them
+     */
+    @org.jetbrains.annotations.Nullable
+    Object wheelPacket(NmsBridge nms, boolean late, long tick) {
+        Spin spin = this.model.spin;
+        if (this.wheelPackets == null) {
+            Object[][] all = new Object[2][spin.half() / spin.step];
+            for (int which = 0; which < 2; which++) {
+                for (int glide = 0; glide < all[which].length; glide++) {
+                    // the ticks of the glides of one kind from its first one
+                    long at = (which == 1 ? 0 : spin.half() - spin.half() / 2) + (long) glide * spin.step;
+                    List<Object> packets = new ArrayList<>();
+                    glide(nms, packets, which == 1, at, glide == 0);
+                    all[which][glide] = packets.isEmpty() ? null : nms.bundle(packets);
+                }
+            }
+            this.wheelPackets = all;
+        }
+        return this.wheelPackets[late ? 1 : 0][spin.since(late, tick) / spin.step];
+    }
+
+    /**
+     * Sends some parts of a wheel on their way from a tick, put first where they are then for {@code anywhere}.
+     */
+    private void glide(NmsBridge nms, List<Object> packets, boolean late, long tick, boolean anywhere) {
+        Spin spin = this.model.spin;
+        List<?> none = nms.teleportDurationValues(0);
+        List<?> glide = nms.teleportDurationValues(spin.left(late, tick));
+        for (int part : spin.parts) {
+            if (spin.late(part) != late) {
+                continue;
+            }
+            float yaw = facing(part, pose(this.model.elements.get(part).pitch()))[0];
+            if (anywhere) {
+                packets.add(nms.dataPacket(this.entityIds[part], none));
+                packets.add(nms.rotationPacket(this.entityIds[part], yaw, spin.pitch(late, tick)));
+                packets.add(nms.dataPacket(this.entityIds[part], glide));
+            }
+            packets.add(nms.rotationPacket(this.entityIds[part], yaw, spin.next(late, tick)));
+        }
+    }
+
+    /**
+     * The packet that puts a wheel at once where it is at a tick and on its way, for a client that may hold it anywhere (see
+     * {@link #meetsWheel}).
+     */
+    Object wheelResumePacket(NmsBridge nms, long tick) {
+        List<Object> packets = new ArrayList<>(this.model.spin.parts.length * 4);
+        for (boolean late : new boolean[]{false, true}) {
+            glide(nms, packets, late, tick, true);
+        }
+        return nms.bundle(packets);
+    }
+
+    /**
+     * A player was sent a wheel at a tick, on its way for what is left of its glides: he gets those of the others again from the next.
+     */
+    void meetsWheel(DisplayRenderer.Viewer viewer, long tick) {
+        if (this.midway == null) {
+            this.midway = List.of(java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>()), java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>()));
+        }
+        for (int late = 0; late < 2; late++) {
+            if (this.model.spin.left(late == 1, tick) != this.model.spin.step) {
+                this.midway.get(late).add(viewer);
+            }
+        }
+    }
+
+    /**
+     * What gives a player who came in the middle of a glide the length of the next ones, once, before {@link #wheelPacket}. Null for the others.
+     */
+    @org.jetbrains.annotations.Nullable
+    Object wheelLengthPacket(NmsBridge nms, DisplayRenderer.Viewer viewer, boolean late) {
+        if (this.midway == null || !this.midway.get(late ? 1 : 0).remove(viewer)) {
+            return null;
+        }
+        List<?> glide = nms.teleportDurationValues(this.model.spin.step);
+        List<Object> packets = new ArrayList<>();
+        for (int part : this.model.spin.parts) {
+            if (this.model.spin.late(part) == late) {
+                packets.add(nms.dataPacket(this.entityIds[part], glide));
+            }
+        }
+        return packets.isEmpty() ? null : nms.bundle(packets);
+    }
+
+    /**
+     * The packet that puts a wheel at once at rest, for one that stops.
+     */
+    Object wheelRestPacket(NmsBridge nms) {
+        List<Object> packets = new ArrayList<>(this.model.spin.parts.length * 2);
+        List<?> none = nms.teleportDurationValues(0);
+        for (int part : this.model.spin.parts) {
+            float[] facing = facing(part, pose(this.model.elements.get(part).pitch()));
+            packets.add(nms.dataPacket(this.entityIds[part], none));
+            packets.add(nms.rotationPacket(this.entityIds[part], facing[0], facing[1]));
+        }
+        return nms.bundle(packets);
+    }
+
+    /**
+     * The packet that takes the parts of a wheel where they are at a tick by their transformation, their entity staying as at rest: for a game that
+     * cannot glide half a turn (see {@link ClientVersions#glides}). It draws them in a straight line between two of these, as in an animation.
+     *
+     * @param over the ticks they take to get there
+     */
+    Object wheelPoses(NmsBridge nms, long tick, int over) {
+        Spin spin = this.model.spin;
+        org.joml.Quaternionf turn = Spin.turn(spin.axis, spin.angle(tick));
+        List<Object> packets = new ArrayList<>(spin.parts.length);
+        for (int part : spin.parts) {
+            org.bukkit.util.Transformation at = Spin.turned(this.model.elements.get(part).transformation(), turn);
+            List<?> values = nms.poseValues(at.getTranslation(), at.getLeftRotation(), at.getScale(), at.getRightRotation(), over);
+            packets.add(nms.dataPacket(this.entityIds[part], nms.varyingValues(sent(nms, part, values), DisplayModel.TRANSLATION | DisplayModel.LEFT_ROTATION)));
+        }
+        return nms.bundle(packets);
     }
 
     /**
@@ -2287,7 +2468,8 @@ final class PlacedDisplay {
                 DisplayModel.Element element = elements.get(i);
                 double[] pose = pose(element.pitch());
                 double sink = sink(i);
-                packets.add(nms.spawnPacket(this.entityIds[i], pose[0], pose[1] - sink, pose[2], (float) pose[4], (float) pose[3], element.type()));
+                float[] facing = facing(i, pose);
+                packets.add(nms.spawnPacket(this.entityIds[i], pose[0], pose[1] - sink, pose[2], facing[1], facing[0], element.type()));
                 List<?> data = restValues(nms, i, pose, sink > 0, light);
                 if (!data.isEmpty()) {
                     packets.add(nms.dataPacket(this.entityIds[i], data));
@@ -2390,8 +2572,9 @@ final class PlacedDisplay {
             double[] pose = pose(element.pitch());
             boolean riding = at != null && this.model.carried(i);
             double sink = riding ? 0 : sink(i);
+            float[] facing = facing(i, pose);
             packets.add(nms.spawnPacket(this.entityIds[i], riding ? at[0] : pose[0], riding ? at[1] : pose[1] - sink,
-                    riding ? at[2] : pose[2], (float) pose[4], (float) pose[3], element.type()));
+                    riding ? at[2] : pose[2], facing[1], facing[0], element.type()));
             List<?> data = restValues(nms, i, pose, sink > 0, light);
             List<Object> values = new ArrayList<>(data.size() + extra.size());
             values.addAll(data);
@@ -2418,11 +2601,12 @@ final class PlacedDisplay {
         List<Object> packets = new ArrayList<>(elements.size());
         for (int i = 0; i < elements.size(); i++) {
             DisplayModel.Element element = elements.get(i);
-            if (upright(element) != from.upright(element)) {
+            if (upright(element) != from.upright(element) || wheeled(i) != from.wheeled(i)) {
                 return null;
             }
             double[] pose = pose(element.pitch());
-            packets.add(nms.teleportPacket(this.entityIds[i], pose[0], pose[1] - sink(i), pose[2], (float) pose[3], (float) pose[4]));
+            float[] facing = facing(i, pose);
+            packets.add(nms.teleportPacket(this.entityIds[i], pose[0], pose[1] - sink(i), pose[2], facing[0], facing[1]));
         }
         return packets;
     }

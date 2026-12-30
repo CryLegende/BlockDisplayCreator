@@ -35,7 +35,7 @@ final class CurveFitter {
     /**
      * The most ticks a piece lasts: a player arriving is put where it ends.
      */
-    private static final int LONGEST = 30;
+    static final int LONGEST = 30;
     /**
      * The least ticks a piece lasts, but for those written shorter.
      */

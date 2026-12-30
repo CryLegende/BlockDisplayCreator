@@ -76,6 +76,22 @@ The game of a player stops drawing the blocks that walls hide from him (`hide-be
 - A hidden block keeps its entities on the client, only how far they are drawn goes to nothing: it is back at once, its animations where they are.
 - Never hidden: glowing parts, texts seen through blocks, models shown by other plugins, a model whose parts are summoned turned different ways, and everything for a spectator or a Bedrock player.
 
+## Parts that turn on and on
+
+A carousel, a fan or a mill does not need frames: `spin`, at the root of its file, turns parts of the model through the rotation of their own entities. Every part goes round on a true circle, however far from the middle, for a rotation packet of a few bytes every two seconds or so. Frames would take each part in a straight line from one pose to the next: seen from the side, a big wheel then breathes in and out at each frame.
+
+```yaml
+spin:
+  axis: z                      # y (by default): a carousel, around the vertical line through where the block stands. x or z: a wheel standing up
+  parts: ["1-120", "122-124"]  # numbered as in the frames
+  period: -360                 # ticks a whole turn takes, negative for the other way
+  # step: 45                   # ticks between two rotation packets, worked out when absent
+```
+
+A wheel (`axis: x` or `z`) turns around where the block stands: draw it centred there. Its entities can only go from straight up to straight down, so each part comes back at once from the end of a half turn to its start while its twin, on the other side, does the opposite: they trade places and nothing shows. Every part therefore needs one just alike half a turn away, or to be centred on the axis, and no frame, `look-at` or `root` may move it: the console says which part is wrong, and the wheel then stays still. What is centred on the axis and not alike once turned over (the grain of a log) is better turned by a loop: an item display keeps its middle in place, four frames a turn are enough.
+
+A game older than 1.21.5 (known through ViaVersion) is sent the wheel pose by pose, as frames would.
+
 ## Reduced effects
 
 `/bdc effects reduce <player>` lightens the game of one player, for a small computer or a slow connection; `/bdc effects full <player>` gives him everything back. Permission `bdc.command.effects`. The choice is kept with the player and applies at once, without reconnecting. Run from the console, a success says nothing: the plugin whose button he clicked tells him.

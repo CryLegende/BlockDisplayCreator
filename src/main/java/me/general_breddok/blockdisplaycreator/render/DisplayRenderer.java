@@ -281,6 +281,10 @@ public final class DisplayRenderer implements Listener {
      */
     static final class Viewer {
         final Player player;
+        /**
+         * Whether his game glides the wheels half a turn at a time (see {@link Spin}).
+         */
+        final boolean glides;
         final Set<PlacedDisplay> shown = new HashSet<>();
         /**
          * What walls hide from him among them, null when nothing is hidden behind walls.
@@ -383,6 +387,7 @@ public final class DisplayRenderer implements Listener {
         Viewer(Player player) {
             this.player = player;
             this.turn = player.getEntityId();
+            this.glides = ClientVersions.glides(player);
         }
 
         @Nullable
@@ -1892,11 +1897,15 @@ public final class DisplayRenderer implements Listener {
         for (int i = 0; i < elements.size(); i++) {
             double[] pose = placed.pose(elements.get(i).pitch());
             // a spinning part keeps turned as far as the spin has it
-            float turned = (float) pose[3] + (placed.model.spin != null && placed.model.spin.turns(i) && placed.spins() ? placed.model.spin.angle(this.tick) : 0f);
+            Spin spin = placed.model.spin;
+            boolean turning = spin != null && spin.turns(i) && placed.spins();
+            float[] facing = placed.facing(i, pose);
+            float turned = facing[0] + (turning && !spin.wheel() ? spin.angle(this.tick) : 0f);
+            float tilted = turning && spin.wheel() ? spin.pitch(spin.late(i), this.tick) : facing[1];
             if (carrier != null && placed.model.carried(i)) {
-                packets.add(this.nms.teleportPacket(placed.entityIds[i], carrier[0], carrier[1], carrier[2], turned, (float) pose[4]));
+                packets.add(this.nms.teleportPacket(placed.entityIds[i], carrier[0], carrier[1], carrier[2], turned, tilted));
             } else {
-                packets.add(this.nms.teleportPacket(placed.entityIds[i], pose[0], pose[1] - placed.sink(i), pose[2], turned, (float) pose[4]));
+                packets.add(this.nms.teleportPacket(placed.entityIds[i], pose[0], pose[1] - placed.sink(i), pose[2], turned, tilted));
             }
             if (boxed && elements.get(i).drawn()) {
                 List<?> box = placed.boxValues(this.nms, i);
@@ -1904,7 +1913,9 @@ public final class DisplayRenderer implements Listener {
                     packets.add(this.nms.dataPacket(placed.entityIds[i], box));
                 }
             }
-            if ((resized || elements.get(i).sink() > 0) && this.nms.canAnimate()) {
+            // a wheel tipped, or stood up again, is sent otherwise
+            boolean rewheeled = boxed && spin != null && spin.wheel() && spin.turns(i);
+            if ((resized || elements.get(i).sink() > 0 || rewheeled) && this.nms.canAnimate()) {
                 // each part goes to its resting pose, multiplied by the new size, raised as much as it stands lower
                 // than the block; a loop corrects it at its next frame
                 org.bukkit.util.Transformation rest = elements.get(i).transformation();
@@ -1922,7 +1933,7 @@ public final class DisplayRenderer implements Listener {
         for (Viewer viewer : placed.viewers) {
             this.nms.send(viewer.player, packet);
             if (placed.spins() && isCalmed(viewer, placed)) {
-                this.nms.send(viewer.player, placed.spinRestPacket(this.nms));
+                this.nms.send(viewer.player, placed.model.spin.wheel() ? placed.wheelRestPacket(this.nms) : placed.spinRestPacket(this.nms));
             }
             if (ownCarrier || hasOwnGlide(viewer, placed)) {
                 // a loop with a distance moving the whole model: where his loops have it
@@ -1964,10 +1975,15 @@ public final class DisplayRenderer implements Listener {
         if (placed.model.spin != null && !placed.viewers.isEmpty()) {
             // the operator's moves gave every entity their glide: the spinning parts get that of the spin back, and spin
             // again or no longer (a block put on its side does not spin)
-            Object glide = placed.spinGlidePacket(this.nms);
-            Object turn = placed.spinPacket(this.nms, placed.spins() ? placed.model.spin.angle(this.tick) : 0f);
+            boolean wheel = placed.model.spin.wheel();
+            Object glide = wheel ? null : placed.spinGlidePacket(this.nms);
+            Object turn = wheel ? null : placed.spinPacket(this.nms, placed.spins() ? placed.model.spin.angle(this.tick) : 0f);
             for (Viewer viewer : placed.viewers) {
                 if (isCalmed(viewer, placed)) {
+                    continue;
+                }
+                if (wheel) {
+                    turnWheel(viewer, placed, placed.spins());
                     continue;
                 }
                 this.nms.send(viewer.player, glide);
@@ -2210,9 +2226,12 @@ public final class DisplayRenderer implements Listener {
             }
             if (placed.model.spin != null && !placed.viewers.isEmpty()) {
                 // the spin stops and starts with the loops: back to rest, or on from where it is
-                Object packet = placed.spinPacket(this.nms, placed.spins() ? placed.model.spin.angle(this.tick) : 0f);
+                boolean wheel = placed.model.spin.wheel();
+                Object packet = wheel ? null : placed.spinPacket(this.nms, placed.spins() ? placed.model.spin.angle(this.tick) : 0f);
                 for (Viewer viewer : placed.viewers) {
-                    if (!isCalmed(viewer, placed)) {
+                    if (wheel && !isCalmed(viewer, placed)) {
+                        turnWheel(viewer, placed, placed.spins());
+                    } else if (!isCalmed(viewer, placed)) {
                         this.nms.send(viewer.player, packet);
                     }
                 }
@@ -4176,12 +4195,14 @@ public final class DisplayRenderer implements Listener {
         }
         PrivatePlay own = placed.privateFor.isEmpty() ? null : privatePlay(viewer.player.getUniqueId(), placed);
         boolean spins = placed.spins() && !isCalmed(viewer, placed);
-        if (placed.model.hasCarrier() || spins) {
+        // a wheel his game cannot glide: created at rest, then turned pose by pose
+        boolean posed = spins && placed.model.spin.wheel() && !viewer.glides;
+        if (placed.model.hasCarrier() || spins && !posed) {
             // the whole model where the frames he gets have taken it: those played for him alone, or those of everyone;
             // the spinning parts turned as far as the spin has them
             int glide = placed.carrierGlide >= 0 ? placed.carrierGlide : placed.model.carrierGlide;
             org.joml.Vector3f root = own != null && own.rootMoved ? own.rootTarget : placed.rootTarget(this.tick, restLoops(viewer, placed));
-            this.nms.send(viewer.player, replacing(leaving, placed.spawnPacket(this.nms, root, glide, spins ? placed.model.spin.angle(this.tick) : Float.NaN)));
+            this.nms.send(viewer.player, replacing(leaving, placed.spawnPacket(this.nms, root, glide, spins && !posed ? this.tick : PlacedDisplay.STILL)));
             if (placed.carrierId >= 0) {
                 // his client counts the small moves of the carrier from where it got it
                 if (placed.viewers.size() == 1) {
@@ -4189,14 +4210,19 @@ public final class DisplayRenderer implements Listener {
                 }
                 viewer.carrierAt(placed, root);
             }
-            if (spins) {
-                this.spinning.add(placed);
-            }
             if (own != null) {
                 own.carrierGlide = glide;
             }
         } else {
             this.nms.send(viewer.player, replacing(leaving, placed.spawnPacket(this.nms)));
+        }
+        if (posed) {
+            this.nms.send(viewer.player, placed.wheelPoses(this.nms, this.tick, 0));
+        } else if (spins && placed.model.spin.wheel()) {
+            placed.meetsWheel(viewer, this.tick);
+        }
+        if (spins) {
+            this.spinning.add(placed);
         }
         if (placed.gliding) {
             this.nms.send(viewer.player, glidePacket(placed));
@@ -4212,6 +4238,15 @@ public final class DisplayRenderer implements Listener {
             own.atRest = idleLoops(viewer, placed);
         } else {
             catchUp(viewer, placed);
+            long slow = 0;
+            for (long loops = placed.loops() ? placed.model.slowLoops : 0; loops != 0; loops &= loops - 1) {
+                int i = Long.numberOfTrailingZeros(loops);
+                slow |= plays(viewer, placed, i) ? 1L << i : 0;
+            }
+            if (slow != 0) {
+                // the end of a long frame is far from where the others see its parts: put there, on their way
+                comeBack(viewer, placed, slow);
+            }
         }
         if (placed.loops()) {
             this.looping.add(placed);
@@ -5082,9 +5117,57 @@ public final class DisplayRenderer implements Listener {
         }
     }
 
+    /**
+     * Sends the parts of a wheel further when one of their glides ends, back for another half turn with the first one: nothing else is sent of it
+     * meanwhile. The players whose game cannot do that are sent it turned, pose by pose.
+     */
+    private void wheel(PlacedDisplay placed, Spin spin) {
+        for (boolean late : new boolean[]{false, true}) {
+            Object packet = spin.left(late, this.tick) == spin.step ? placed.wheelPacket(this.nms, late, this.tick) : null;
+            if (packet != null) {
+                for (Viewer viewer : placed.viewers) {
+                    if (viewer.glides && !isCalmed(viewer, placed)) {
+                        Object length = placed.wheelLengthPacket(this.nms, viewer, late);
+                        if (length != null) {
+                            this.nms.send(viewer.player, length);
+                        }
+                        this.nms.send(viewer.player, packet);
+                    }
+                }
+            }
+        }
+        int step = spin.poseStep();
+        if (this.tick % step == 0) {
+            Object poses = null;
+            for (Viewer viewer : placed.viewers) {
+                if (!viewer.glides && !isCalmed(viewer, placed)) {
+                    poses = poses == null ? placed.wheelPoses(this.nms, (long) this.tick + step, step) : poses;
+                    this.nms.send(viewer.player, poses);
+                }
+            }
+        }
+    }
+
+    /**
+     * Puts a wheel at once where it is now for a player, and on its way, or at rest.
+     */
+    private void turnWheel(Viewer viewer, PlacedDisplay placed, boolean turning) {
+        if (viewer.glides) {
+            this.nms.send(viewer.player, turning ? placed.wheelResumePacket(this.nms, this.tick) : placed.wheelRestPacket(this.nms));
+            if (turning) {
+                placed.meetsWheel(viewer, this.tick);
+            }
+        } else {
+            this.nms.send(viewer.player, placed.wheelRestPacket(this.nms));
+            this.nms.send(viewer.player, placed.wheelPoses(this.nms, turning ? this.tick : 0, 0));
+        }
+    }
+
     private void spin(PlacedDisplay placed) {
         Spin spin = placed.model.spin;
-        if (spin != null && this.tick % spin.step == 0 && !placed.viewers.isEmpty()) {
+        if (spin != null && spin.wheel()) {
+            wheel(placed, spin);
+        } else if (spin != null && this.tick % spin.step == 0 && !placed.viewers.isEmpty()) {
             // where the spin has them in a step: the clients glide there meanwhile
             Object packet = placed.spinPacket(this.nms, spin.angle((long) this.tick + spin.step));
             for (Viewer viewer : placed.viewers) {
@@ -6039,7 +6122,9 @@ public final class DisplayRenderer implements Listener {
                 }
             }
         }
-        if (placed.spins()) {
+        if (placed.spins() && placed.model.spin.wheel()) {
+            turnWheel(viewer, placed, false);
+        } else if (placed.spins()) {
             this.nms.send(viewer.player, placed.spinJumpPacket(this.nms, 0f, 0));
         }
     }
@@ -6062,7 +6147,11 @@ public final class DisplayRenderer implements Listener {
             }
         }
         if (placed.spins()) {
-            this.nms.send(viewer.player, placed.spinJumpPacket(this.nms, placed.model.spin.angle(this.tick), placed.model.spin.step));
+            if (placed.model.spin.wheel()) {
+                turnWheel(viewer, placed, true);
+            } else {
+                this.nms.send(viewer.player, placed.spinJumpPacket(this.nms, placed.model.spin.angle(this.tick), placed.model.spin.step));
+            }
             this.spinning.add(placed);
         }
     }

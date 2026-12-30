@@ -1082,6 +1082,30 @@ final class NmsBridge {
         }
 
         /**
+         * The synced values of a display entity whose translation and left rotation are turned, a left rotation left out (none, by default)
+         * being given.
+         */
+        List<?> turned(List<?> values, Quaternionf turn) throws ReflectiveOperationException {
+            List<Object> out = new java.util.ArrayList<>(values.size() + 1);
+            boolean hasRotation = false;
+            for (Object value : values) {
+                int field = fieldOf((Integer) this.valueId.invoke(value));
+                if (field == DisplayModel.TRANSLATION) {
+                    out.add(this.createValue.invoke(null, this.translationAccessor, turn.transform(new Vector3f((org.joml.Vector3fc) this.valueOf.invoke(value)))));
+                } else if (field == DisplayModel.LEFT_ROTATION) {
+                    hasRotation = true;
+                    out.add(this.createValue.invoke(null, this.leftRotationAccessor, new Quaternionf(turn).mul((org.joml.Quaternionfc) this.valueOf.invoke(value))));
+                } else {
+                    out.add(value);
+                }
+            }
+            if (!hasRotation) {
+                out.add(this.createValue.invoke(null, this.leftRotationAccessor, new Quaternionf(turn)));
+            }
+            return List.copyOf(out);
+        }
+
+        /**
          * Whether the synced values of a display entity give it a light of its own.
          */
         boolean lit(List<?> values) throws ReflectiveOperationException {
@@ -1374,6 +1398,21 @@ final class NmsBridge {
         }
         try {
             return this.poses.offset(values, offset.x(), offset.y(), offset.z());
+        } catch (ReflectiveOperationException e) {
+            return values;
+        }
+    }
+
+    /**
+     * The synced values of a display entity turned as a whole around where it stands, before its translation and its rotations: it is drawn
+     * the same by an entity turned the other way as much. Returned unchanged on a server that does not allow it.
+     */
+    List<?> turnedValues(List<?> values, Quaternionf turn) {
+        if (this.poses == null) {
+            return values;
+        }
+        try {
+            return this.poses.turned(values, turn);
         } catch (ReflectiveOperationException e) {
             return values;
         }

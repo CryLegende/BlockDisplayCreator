@@ -180,6 +180,11 @@ final class DisplayModel {
      */
     final long distanceLoops;
     /**
+     * The loops (bit i for the animation i) one frame of which takes long: longer than any the curves draw. A player who comes in the
+     * middle of it is put where its parts are, rather than where it ends.
+     */
+    final long slowLoops;
+    /**
      * Among them, those that move the whole model.
      */
     final long distanceRooted;
@@ -255,6 +260,7 @@ final class DisplayModel {
         this.turnsFromFrames = lookAt != null && (lookAt.keepsLoop || composes);
         this.attentionChunks = attentionChunks(animations, this.approaches, lookAt);
         this.distanceLoops = distanceLoops(animations, false);
+        this.slowLoops = slowLoops(animations);
         this.distanceRooted = distanceLoops(animations, true);
         this.rootedLoops = rootedLoops(animations);
         this.idleLoops = idleLoops(animations, elements);
@@ -326,6 +332,7 @@ final class DisplayModel {
         this.turnsFromFrames = model.turnsFromFrames;
         this.attentionChunks = attentionChunks(this.animations, this.approaches, this.lookAt);
         this.distanceLoops = distanceLoops(this.animations, false);
+        this.slowLoops = slowLoops(this.animations);
         this.distanceRooted = distanceLoops(this.animations, true);
         this.carried = model.carried;
         this.carrierType = model.carrierType;
@@ -578,6 +585,19 @@ final class DisplayModel {
             }
         }
         return (int) Math.ceil((reach + 2) / 16) + 1;
+    }
+
+    private static long slowLoops(List<DisplayAnimation> animations) {
+        long loops = 0;
+        for (int i = 0; i < Math.min(64, animations.size()); i++) {
+            DisplayAnimation animation = animations.get(i);
+            for (DisplayAnimation.Frame frame : animation.frames) {
+                if (animation.trigger == DisplayAnimation.Trigger.LOOP && frame.over() > CurveFitter.LONGEST) {
+                    loops |= 1L << i;
+                }
+            }
+        }
+        return loops;
     }
 
     private static long distanceLoops(List<DisplayAnimation> animations, boolean rootedOnly) {
@@ -974,8 +994,8 @@ final class DisplayModel {
         boolean[] composes = composesLook(read, look, elements);
         float lift = carried == null ? 0f : lift(read);
         float[] filled = {Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
-        List<Element> boxed = List.copyOf(withCullingBox(nms, elements, read, look, composes, carried, lift, filled));
-        Spin spin = spin(nms, spinSection, elements, problems);
+        Spin spin = spin(nms, spinSection, elements, read, look, carried, problems);
+        List<Element> boxed = List.copyOf(withCullingBox(nms, elements, read, look, composes, carried, lift, spin, filled));
         return new DisplayModel(definition, boxed, read, viewDistance, viewAbove,
                 viewBelow, visibleIf, varying, look, composes, carried, carrierType, lift, spin, elements.isEmpty() ? null : filled(filled, boxed, read, spin), nms);
     }
@@ -983,7 +1003,8 @@ final class DisplayModel {
     /**
      * The {@code spin} of the file of a block, or null when it has none or it cannot be read (said in problems).
      */
-    private static Spin spin(NmsBridge nms, ConfigurationSection section, List<Element> elements, List<String> problems) {
+    private static Spin spin(NmsBridge nms, ConfigurationSection section, List<Element> elements, List<DisplayAnimation> animations, @Nullable LookAt look,
+                             boolean @Nullable [] carried, List<String> problems) {
         if (section == null || elements.isEmpty()) {
             return null;
         }
@@ -992,7 +1013,16 @@ final class DisplayModel {
             return null;
         }
         try {
-            return Spin.read(section, elements);
+            boolean[] moved = carried == null ? new boolean[elements.size()] : carried.clone();
+            for (DisplayAnimation animation : animations) {
+                for (int part : animation.touched) {
+                    moved[part] = true;
+                }
+            }
+            for (int part = 0; look != null && part < moved.length; part++) {
+                moved[part] |= look.turns(part);
+            }
+            return Spin.read(section, elements, moved);
         } catch (RuntimeException e) {
             // the block is still shown, its parts do not turn
             problems.add("spin: " + (e instanceof IllegalArgumentException ? e.getMessage() : e.toString()));
@@ -1258,6 +1288,11 @@ final class DisplayModel {
     private static final int INTERPOLATION_STEPS = 8;
 
     /**
+     * Steps the half turn of a part of a wheel is looked at in when it gets its box.
+     */
+    private static final int WHEEL_STEPS = 24;
+
+    /**
      * How far under its base a part may be lowered so that its box holds it: past that, it stays drawn at all times.
      */
     private static final float MAX_SINK = 32f;
@@ -1280,11 +1315,12 @@ final class DisplayModel {
      *                 poses in it are turned too
      * @param lift     how much higher the carrier stands than the model: the parts riding it are drawn that much lower
      *                 than their entity
+     * @param spin     its parts turning on and on, null for none
      * @param filled   receives the box that holds all the parts in all their poses (see {@link #filled()}); its first number is not
      *                 one when the poses of a part cannot be followed
      */
     private static List<Element> withCullingBox(NmsBridge nms, List<Element> elements, List<DisplayAnimation> animations, LookAt lookAt,
-                                                boolean[] composes, boolean[] carried, float lift, float[] filled) {
+                                                boolean[] composes, boolean[] carried, float lift, @Nullable Spin spin, float[] filled) {
         List<Element> boxed = new ArrayList<>(elements.size());
         org.joml.Vector3f[][] necks = necks(animations, lookAt, composes);
         for (int part = 0; part < elements.size(); part++) {
@@ -1298,6 +1334,19 @@ final class DisplayModel {
             boolean followed = true;
             reach(element, element.transformation(), reach);
             filled(element, element.transformation(), filled);
+            if (spin != null && spin.wheel() && spin.turns(part)) {
+                // the half turn it goes through before its twin takes its place
+                float[] range = spin.range(spin.late(part));
+                for (int step = 0; step <= WHEEL_STEPS; step++) {
+                    Transformation turned = Spin.turned(element.transformation(), Spin.turn(spin.axis, range[0] + (range[1] - range[0]) * step / WHEEL_STEPS));
+                    reach(element, turned, reach);
+                    filled(element, turned, filled);
+                }
+                float[] box = wheelBox(reach);
+                boxed.add(new Element(element.type(), element.data(), element.yaw(), element.pitch(), element.transformation(), element.block(),
+                        element.drawn(), element.shape(), element.billboard(), nms.withCullingBox(element.data(), box[0], box[1]), 0f, element.body()));
+                continue;
+            }
             if (lookAt != null && lookAt.turns(part)) {
                 // the turns towards the players: as far as they go each way, and on the way
                 List<Transformation> bases = new ArrayList<>();
@@ -1410,6 +1459,15 @@ final class DisplayModel {
     }
 
     /**
+     * The same for a part of a wheel: its entity stands on the axis and cannot be lowered. The part goes from one side to the other over the
+     * axis or under it, and the box goes the same way. When it lies flat, what is left on the other side of the axis is only drawn while
+     * the box is in sight: the edge of the screen has to pass right there for it to be missed.
+     */
+    static float[] wheelBox(float[] reach) {
+        return new float[]{reach[0] * 2.2f + 1.5f, reach[1] + reach[2] >= 0 ? reach[1] * 1.1f + 0.75f : reach[2] * 1.1f - 0.75f};
+    }
+
+    /**
      * The same for the parts of a block that does not stand upright (hung on a wall, tipped): a box that holds all the block draws,
      * whichever way it is turned. Its width and its height for the size of the file, null when none holds it.
      *
@@ -1495,8 +1553,8 @@ final class DisplayModel {
             }
         }
         float[] all = box.clone();
-        if (spin != null) {
-            // it turns around the vertical axis
+        if (spin != null && !spin.wheel()) {
+            // it turns around the vertical axis (a wheel was turned with each of its parts)
             float aside = (float) Math.hypot(Math.max(-all[0], all[3]), Math.max(-all[2], all[5]));
             all[0] = all[2] = -aside;
             all[3] = all[5] = aside;
