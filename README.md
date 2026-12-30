@@ -35,6 +35,7 @@ Branch `skyhand` of this fork. On top of the plugin above, custom blocks can be 
 - `/bdc import <number or link on block-display.com> <name> [click|loop|place] [turn]` creates the file of a block from a model of the site.
 - `/bdc animation play|stop|list ...` plays an animation of a placed block for chosen players or for everyone.
 - `/bdc custom-block place <block> <x> <y> <z> [world] [face] [yaw] [options]` places a block from a player, a command block or the console.
+- `/bdc custom-block rename <block> <new name>` renames the file of a block; whatever still says its old name goes on working (see [Renaming a block](#renaming-a-block)).
 - `/bdc effects reduce|full <player>` gives a player a lighter game, or everything back (see [Reduced effects](#reduced-effects)).
 - `island-decoration-limit` limits the decorations of each SuperiorSkyblock2 island, counted loaded or not (see [Decorations per island](#decorations-per-island)).
 
@@ -92,6 +93,20 @@ A wheel (`axis: x` or `z`) turns around where the block stands: draw it centred 
 
 A game older than 1.21.5 (known through ViaVersion) is sent the wheel pose by pose, as frames would.
 
+What hangs swings the same way (`swing`): a chest on its chain, a lantern in the wind, a sign, a pendulum. Its entities stand at the point it hangs from and turn back and forth there, so the parts go on true arcs, all together, and nothing is sent while they linger at each end.
+
+```yaml
+spin:
+  parts: ["1-22", "24-25", 28]
+  swing: 11.25                 # degrees each way, from how the model is drawn. 180 at most around y, 85 around x or z
+  period: 94                   # ticks there and back
+  axis: y                      # y (by default) twists it around a vertical line, x or z tips it around that axis of the model
+  pivot: [-0.15, 0.06, 0.21]   # what it hangs from, in blocks at size 1. By default where the block stands
+  glides: 3                    # packets each way for each part: 3 by default, 5 for something big and slow
+```
+
+A rotation is sent in 256ths of a turn: a swing that is a multiple of 2.8125 degrees is the most even. No frame, `look-at` or `root` may move a part that swings.
+
 ## Reduced effects
 
 `/bdc effects reduce <player>` lightens the game of one player, for a small computer or a slow connection; `/bdc effects full <player>` gives him everything back. Permission `bdc.command.effects`. The choice is kept with the player and applies at once, without reconnecting. Run from the console, a success says nothing: the plugin whose button he clicked tells him.
@@ -104,6 +119,17 @@ For a player with reduced effects:
 - When an animation ends, the parts it moved go back to rest, where the loops take them back for the others.
 
 Nothing changes for the other players. `%customblock_effects%` (PlaceholderAPI) is `reduced` or `full`.
+
+## Renaming a block
+
+A block is known by the name of its file: it is written on the blocks placed and on the items, and other plugins say it in their commands and settings. `former-names.yml` keeps the names each file had, one line each, `former name: name of the file now`:
+
+- Blocks already placed, items in chests, commands and settings that still say a former name go on working, at once and for good. The console, the menus and the API give the name of today, and Tab suggests that one only.
+- An item keeps the first name its file had, those given today too: it stacks with the ones players have had for months, and the plugins that recognise an item by what is written on it (`blockdisplaycreator:custom-block-material`) see no difference. Another plugin that compares that name with one of its settings should ask `FormerNames.now(name)` for both.
+- `/bdc custom-block rename <block> <new name>` does all of it in game: lower case letters, digits and underscores, no name already taken. Files may also be renamed by hand: add the line, then `/bdc reload`.
+- A file may be moved from a folder to another at any time, without a line. Folders only count for `island-decoration-excluded-folders`.
+
+Tab finds a block by any part of its name: `mill` suggests `spawn_mill`.
 
 ## Placing from the console
 
