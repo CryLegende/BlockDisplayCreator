@@ -216,7 +216,7 @@ public final class ChunkData {
         List<String> names = new ArrayList<>();
         forEach(chunk, CustomBlockKey.NAME, (key, name) -> {
             if (StoredBlock.position(key) != null) {
-                names.add(name);
+                names.add(FormerNames.now(name));
             }
         });
         return names;

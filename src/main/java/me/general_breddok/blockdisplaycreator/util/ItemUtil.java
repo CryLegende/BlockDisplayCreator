@@ -140,12 +140,13 @@ public class ItemUtil {
      * Whether an item is the item of the custom block of this name, of this material.
      */
     public static Predicate<ItemStack> customBlockItem(@NotNull Material material, @NotNull String name) {
+        String now = me.general_breddok.blockdisplaycreator.custom.block.FormerNames.now(name);
         return stack -> {
             if (stack.getType() != material) {
                 return false;
             }
             org.bukkit.inventory.meta.ItemMeta meta = stack.getItemMeta();
-            return meta != null && name.equals(me.general_breddok.blockdisplaycreator.custom.block.CustomBlockKey.holder(meta).getName());
+            return meta != null && now.equals(me.general_breddok.blockdisplaycreator.custom.block.CustomBlockKey.holder(meta).getName());
         };
     }
 }

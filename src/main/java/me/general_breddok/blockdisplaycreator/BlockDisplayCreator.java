@@ -200,6 +200,8 @@ public final class BlockDisplayCreator extends JavaPlugin {
     public void onEnable() {
         instance = this;
 
+        // before anything reads the name of a block or of an item
+        me.general_breddok.blockdisplaycreator.custom.block.FormerNames.start(getDataFolder().toPath());
         this.customBlockStorage = new BDCCustomBlockConfigStorage(this);
         this.customBlockService = new BDCCustomBlockService(this.customBlockStorage);
         this.servicesManager = new CustomBlockServiceManager();
@@ -451,7 +453,8 @@ public final class BlockDisplayCreator extends JavaPlugin {
      *
      * @param done run once the blocks shown from it are as it says
      */
-    public void fileRead(@NotNull String name, @NotNull Runnable done) {
+    public void fileRead(@NotNull String asked, @NotNull Runnable done) {
+        String name = me.general_breddok.blockdisplaycreator.custom.block.FormerNames.now(asked);
         long costs = Costs.begin();
         try {
             this.islandDecorations.filesRead();

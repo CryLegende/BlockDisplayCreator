@@ -181,7 +181,7 @@ public class CustomBlockGiveSpigotCommand implements TabExecutor {
 
 
         if (args.length == 1) {
-            StringUtil.copyPartialMatches(arg1, blocksNames, result);
+            BlockNameSuggestions.of(arg1, blocksNames, result);
         } else if (args.length == 2) {
             List<String> tabComplete = new ArrayList<>();
 

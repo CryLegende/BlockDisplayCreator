@@ -43,7 +43,7 @@ final class DisplayModel {
     final List<Element> elements;
     final List<DisplayAnimation> animations;
     /**
-     * Whether one of its animations plays in a loop.
+     * Whether something of it moves on and on: one of its animations plays in a loop, or some of its parts spin.
      */
     final boolean loops;
     /**
@@ -278,7 +278,7 @@ final class DisplayModel {
         this.clickable = definition.getConfiguredInteractions().stream().anyMatch(interaction -> !BDCCustomBlockService.isUseless(interaction));
         this.elements = elements;
         this.animations = animations;
-        this.loops = animations.stream().anyMatch(animation -> animation.trigger == DisplayAnimation.Trigger.LOOP);
+        this.loops = spin != null || animations.stream().anyMatch(animation -> animation.trigger == DisplayAnimation.Trigger.LOOP);
         this.looped = looped(animations, elements.size());
         this.sinks = elements.stream().anyMatch(element -> element.sink() > 0);
         this.pitches = pitches(elements);
@@ -1347,6 +1347,20 @@ final class DisplayModel {
                         element.drawn(), element.shape(), element.billboard(), nms.withCullingBox(element.data(), box[0], box[1]), 0f, element.body()));
                 continue;
             }
+            if (spin != null && spin.swings() && spin.turns(part)) {
+                // from one end of the swing to the other, around the entity that stands at the pivot
+                float[] around = {0, -Float.MAX_VALUE, Float.MAX_VALUE};
+                for (int step = -WHEEL_STEPS; step <= WHEEL_STEPS; step++) {
+                    Transformation hung = spin.swung(element.transformation(), spin.swing * step / WHEEL_STEPS);
+                    reach(element, hung, around);
+                    filled(element, spin.pivot == null ? hung : new Transformation(new org.joml.Vector3f(hung.getTranslation()).add(spin.pivot), hung.getLeftRotation(),
+                            hung.getScale(), hung.getRightRotation()), filled);
+                }
+                float[] box = cullingBox(around, nms.canAnimate());
+                boxed.add(box == null ? element : new Element(element.type(), element.data(), element.yaw(), element.pitch(), element.transformation(), element.block(),
+                        element.drawn(), element.shape(), element.billboard(), nms.withCullingBox(element.data(), box[0], box[1]), box[2], element.body()));
+                continue;
+            }
             if (lookAt != null && lookAt.turns(part)) {
                 // the turns towards the players: as far as they go each way, and on the way
                 List<Transformation> bases = new ArrayList<>();
@@ -1553,7 +1567,7 @@ final class DisplayModel {
             }
         }
         float[] all = box.clone();
-        if (spin != null && !spin.wheel()) {
+        if (spin != null && !spin.wheel() && !spin.swings()) {
             // it turns around the vertical axis (a wheel was turned with each of its parts)
             float aside = (float) Math.hypot(Math.max(-all[0], all[3]), Math.max(-all[2], all[5]));
             all[0] = all[2] = -aside;

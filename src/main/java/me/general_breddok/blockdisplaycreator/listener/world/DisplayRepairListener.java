@@ -405,7 +405,8 @@ public class DisplayRepairListener implements Listener {
     }
 
     private void repair(Display root) {
-        String name = root.getPersistentDataContainer().get(CustomBlockKey.NAME, PersistentDataType.STRING);
+        String name = me.general_breddok.blockdisplaycreator.custom.block.FormerNames.now(
+                root.getPersistentDataContainer().get(CustomBlockKey.NAME, PersistentDataType.STRING));
         if (name == null) {
             return;
         }

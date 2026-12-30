@@ -1,5 +1,7 @@
 package me.general_breddok.blockdisplaycreator.island;
 
+import me.general_breddok.blockdisplaycreator.custom.block.FormerNames;
+
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -40,13 +42,14 @@ public final class DecorationTally {
     }
 
     /**
-     * A tally of the counts given, those of 0 or less left out.
+     * A tally of the counts given, those of 0 or less left out. Blocks counted under a name their file had before it was renamed are
+     * counted under the one it has now.
      */
     public static DecorationTally of(Map<String, Integer> counts) {
         Map<String, Integer> kept = new HashMap<>();
         counts.forEach((name, count) -> {
             if (name != null && !name.isEmpty() && count != null && count > 0) {
-                kept.put(name, count);
+                kept.merge(FormerNames.now(name), count, Integer::sum);
             }
         });
         return kept.isEmpty() ? EMPTY : new DecorationTally(Collections.unmodifiableMap(kept), true);
@@ -61,6 +64,13 @@ public final class DecorationTally {
             counts.merge(name, 1, Integer::sum);
         }
         return of(counts);
+    }
+
+    /**
+     * The same tally once files were renamed.
+     */
+    public DecorationTally renamed() {
+        return this.known && this.counts.keySet().stream().anyMatch(FormerNames::isFormer) ? of(this.counts) : this;
     }
 
     public boolean isKnown() {
@@ -79,12 +89,13 @@ public final class DecorationTally {
         if (!this.known || name == null || name.isEmpty() || delta == 0) {
             return this;
         }
+        String now = FormerNames.now(name);
         Map<String, Integer> next = new HashMap<>(this.counts);
-        int count = next.getOrDefault(name, 0) + delta;
+        int count = next.getOrDefault(now, 0) + delta;
         if (count > 0) {
-            next.put(name, count);
+            next.put(now, count);
         } else {
-            next.remove(name);
+            next.remove(now);
         }
         return of(next);
     }

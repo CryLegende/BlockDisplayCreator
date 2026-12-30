@@ -971,12 +971,17 @@ final class PlacedDisplay {
     /**
      * Synced values of an entity of the block, as its clients are sent them: multiplied by the size of the block,
      * raised by as much as the entity stands lower than the block, and lowered by as much as the carrier it rides
-     * stands higher than the model ({@link DisplayModel#lift}); turned back as much as its entity is, for a part of a wheel.
+     * stands higher than the model ({@link DisplayModel#lift}); turned back as much as its entity is, for a part of a wheel or one that
+     * hangs, from the point its entity stands at.
      */
     List<?> sent(NmsBridge nms, int part, List<?> values) {
         DisplayModel.Element element = this.model.elements.get(part);
         if (wheeled(part)) {
             values = nms.turnedValues(values, this.model.spin.setting(this.model.spin.late(part)));
+        } else if (hangs(part)) {
+            Spin spin = this.model.spin;
+            values = spin.pivot == null ? values : nms.offsetValues(values, new org.joml.Vector3f(spin.pivot).negate());
+            values = spin.axis == Spin.Axis.Z ? nms.turnedValues(values, spin.setting()) : values;
         }
         if (element.sink() > 0 && upright(element)) {
             values = nms.raisedValues(values, element.sink());
@@ -2173,10 +2178,10 @@ final class PlacedDisplay {
             double sink = riding ? 0 : sink(i);
             boolean turning = spinning && spin.turns(i);
             boolean wheel = turning && spin.wheel();
-            float[] facing = facing(i, pose);
-            float yaw = facing[0] + (turning && !wheel ? spin.angle(tick) : 0);
-            packets.add(nms.spawnPacket(this.entityIds[i], riding ? at[0] : pose[0], riding ? at[1] : pose[1] - sink,
-                    riding ? at[2] : pose[2], wheel ? spin.pitch(spin.late(i), tick) : facing[1], yaw, element.type()));
+            float[] facing = turning && !wheel ? facing(i, pose, spin.angle(tick)) : facing(i, pose);
+            float yaw = facing[0];
+            double[] stand = riding ? at : stand(i, pose);
+            packets.add(nms.spawnPacket(this.entityIds[i], stand[0], stand[1], stand[2], wheel ? spin.pitch(spin.late(i), tick) : facing[1], yaw, element.type()));
             if (turning) {
                 // a client glides the rotations of the spin over the time between two
                 packets.add(nms.dataPacket(this.entityIds[i], nms.teleportDurationValues(wheel ? spin.left(spin.late(i), tick) : spin.step)));
@@ -2217,16 +2222,63 @@ final class PlacedDisplay {
     }
 
     /**
+     * Whether a part is one that goes back and forth on a block standing upright: its entity stands at the pivot, and what it is sent is
+     * counted from there. On a wall or tipped, it is drawn as any other part.
+     */
+    boolean hangs(int part) {
+        Spin spin = this.model.spin;
+        return spin != null && spin.swings() && spin.turns(part) && Math.abs(pose(this.model.elements.get(0).pitch())[4]) < 1.0E-6;
+    }
+
+    /**
      * How the entity of a part is turned when nothing turns the part: its yaw, then its pitch.
      *
      * @param pose that of the block for this part (see {@link #pose})
      */
     float[] facing(int part, double[] pose) {
+        Spin spin = this.model.spin;
+        if (hangs(part)) {
+            return new float[]{(float) pose[3] + spin.yaw(), (float) pose[4]};
+        }
         if (!wheeled(part)) {
             return new float[]{(float) pose[3], (float) pose[4]};
         }
-        Spin spin = this.model.spin;
         return new float[]{(float) pose[3] + spin.yaw(), spin.restPitch(spin.late(part))};
+    }
+
+    /**
+     * How the entity of a part is turned once its spin, which is not that of a wheel, has turned it by an angle from its rest.
+     */
+    float[] facing(int part, double[] pose, float angle) {
+        float[] facing = facing(part, pose);
+        if (!hangs(part)) {
+            return new float[]{facing[0] + angle, facing[1]};
+        }
+        // both rounded as they are sent, for the turn to be even whatever way the block faces
+        float turned = Math.round(angle / ROTATION_STEP) * ROTATION_STEP;
+        float yaw = (float) Math.floor(facing[0] / ROTATION_STEP) * ROTATION_STEP;
+        return this.model.spin.axis == Spin.Axis.Y ? new float[]{yaw + turned, facing[1]} : new float[]{yaw, turned};
+    }
+
+    /**
+     * The least a rotation sent to a client can change by, in degrees.
+     */
+    private static final float ROTATION_STEP = 360f / 256f;
+
+    /**
+     * Where the entity of a part stands: x, y, z. Where the block does, lower by its {@link #sink}, at the pivot for one that hangs.
+     *
+     * @param pose that of the block for this part (see {@link #pose})
+     */
+    double[] stand(int part, double[] pose) {
+        double[] at = {pose[0], pose[1] - sink(part), pose[2]};
+        if (this.model.spin != null && this.model.spin.pivot != null && hangs(part)) {
+            org.joml.Vector3d pivot = orientation(pose[3], pose[4]).transform(new org.joml.Vector3d(this.model.spin.pivot).mul(scale()));
+            at[0] += pivot.x;
+            at[1] += pivot.y;
+            at[2] += pivot.z;
+        }
+        return at;
     }
 
     /**
@@ -2373,8 +2425,8 @@ final class PlacedDisplay {
         Spin spin = this.model.spin;
         List<Object> packets = new ArrayList<>(spin.parts.length);
         for (int part : spin.parts) {
-            double[] pose = pose(this.model.elements.get(part).pitch());
-            packets.add(nms.rotationPacket(this.entityIds[part], (float) pose[3] + angle, (float) pose[4]));
+            float[] facing = facing(part, pose(this.model.elements.get(part).pitch()), angle);
+            packets.add(nms.rotationPacket(this.entityIds[part], facing[0], facing[1]));
         }
         return nms.bundle(packets);
     }
@@ -2469,7 +2521,8 @@ final class PlacedDisplay {
                 double[] pose = pose(element.pitch());
                 double sink = sink(i);
                 float[] facing = facing(i, pose);
-                packets.add(nms.spawnPacket(this.entityIds[i], pose[0], pose[1] - sink, pose[2], facing[1], facing[0], element.type()));
+                double[] stand = stand(i, pose);
+                packets.add(nms.spawnPacket(this.entityIds[i], stand[0], stand[1], stand[2], facing[1], facing[0], element.type()));
                 List<?> data = restValues(nms, i, pose, sink > 0, light);
                 if (!data.isEmpty()) {
                     packets.add(nms.dataPacket(this.entityIds[i], data));
@@ -2527,9 +2580,9 @@ final class PlacedDisplay {
     Object spinJumpPacket(NmsBridge nms, float angle, int glide) {
         List<Object> packets = new ArrayList<>(this.model.spin.parts.length * 3);
         for (int part : this.model.spin.parts) {
-            double[] pose = pose(this.model.elements.get(part).pitch());
+            float[] facing = facing(part, pose(this.model.elements.get(part).pitch()), angle);
             packets.add(nms.dataPacket(this.entityIds[part], nms.teleportDurationValues(0)));
-            packets.add(nms.rotationPacket(this.entityIds[part], (float) pose[3] + angle, (float) pose[4]));
+            packets.add(nms.rotationPacket(this.entityIds[part], facing[0], facing[1]));
             if (glide > 0) {
                 packets.add(nms.dataPacket(this.entityIds[part], nms.teleportDurationValues(glide)));
             }
@@ -2544,9 +2597,10 @@ final class PlacedDisplay {
     Object spinRestPacket(NmsBridge nms) {
         List<Object> packets = new ArrayList<>(this.model.spin.parts.length);
         for (int part : this.model.spin.parts) {
-            double[] pose = this.model.carried(part) ? carrierAt(null) : pose(this.model.elements.get(part).pitch());
-            packets.add(nms.teleportPacket(this.entityIds[part], pose[0], pose[1] - (this.model.carried(part) ? 0 : sink(part)), pose[2],
-                    (float) pose[3], (float) pose(this.model.elements.get(part).pitch())[4]));
+            double[] pose = pose(this.model.elements.get(part).pitch());
+            double[] stand = this.model.carried(part) ? carrierAt(null) : stand(part, pose);
+            float[] facing = facing(part, pose);
+            packets.add(nms.teleportPacket(this.entityIds[part], stand[0], stand[1], stand[2], facing[0], facing[1]));
         }
         return nms.bundle(packets);
     }
@@ -2573,8 +2627,8 @@ final class PlacedDisplay {
             boolean riding = at != null && this.model.carried(i);
             double sink = riding ? 0 : sink(i);
             float[] facing = facing(i, pose);
-            packets.add(nms.spawnPacket(this.entityIds[i], riding ? at[0] : pose[0], riding ? at[1] : pose[1] - sink,
-                    riding ? at[2] : pose[2], facing[1], facing[0], element.type()));
+            double[] stand = riding ? at : stand(i, pose);
+            packets.add(nms.spawnPacket(this.entityIds[i], stand[0], stand[1], stand[2], facing[1], facing[0], element.type()));
             List<?> data = restValues(nms, i, pose, sink > 0, light);
             List<Object> values = new ArrayList<>(data.size() + extra.size());
             values.addAll(data);
@@ -2601,12 +2655,13 @@ final class PlacedDisplay {
         List<Object> packets = new ArrayList<>(elements.size());
         for (int i = 0; i < elements.size(); i++) {
             DisplayModel.Element element = elements.get(i);
-            if (upright(element) != from.upright(element) || wheeled(i) != from.wheeled(i)) {
+            if (upright(element) != from.upright(element) || wheeled(i) != from.wheeled(i) || hangs(i) != from.hangs(i)) {
                 return null;
             }
             double[] pose = pose(element.pitch());
             float[] facing = facing(i, pose);
-            packets.add(nms.teleportPacket(this.entityIds[i], pose[0], pose[1] - sink(i), pose[2], facing[0], facing[1]));
+            double[] stand = stand(i, pose);
+            packets.add(nms.teleportPacket(this.entityIds[i], stand[0], stand[1], stand[2], facing[0], facing[1]));
         }
         return packets;
     }

@@ -42,7 +42,8 @@ public class BlockBreakListener implements Listener {
     public void onBlockBreak(BlockBreakEvent event) {
         Player player = event.getPlayer();
         Block block = event.getBlock();
-        String blockName = new CustomBlockData(block, BlockDisplayCreator.getInstance()).get(CustomBlockKey.NAME, PersistentDataType.STRING);
+        String blockName = me.general_breddok.blockdisplaycreator.custom.block.FormerNames.now(
+                new CustomBlockData(block, BlockDisplayCreator.getInstance()).get(CustomBlockKey.NAME, PersistentDataType.STRING));
 
         if (blockName == null)
             return;

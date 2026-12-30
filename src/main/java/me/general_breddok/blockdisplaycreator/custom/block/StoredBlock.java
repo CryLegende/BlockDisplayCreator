@@ -12,7 +12,7 @@ import java.util.UUID;
 /**
  * What a chunk keeps of one custom block placed in it (see {@link CustomBlockKey}), as it was when it was read.
  *
- * @param name         the name of its file, null for data that is not a custom block's
+ * @param name         the name its file has now, null for data that is not a custom block's
  * @param displays     its real display entities: none for one shown through packets, null when it tells nothing of them
  * @param ownCommands  whether its display entities are those of the item it was placed with
  * @param render       where it was placed, when it is not the middle of its block
@@ -32,7 +32,7 @@ public record StoredBlock(int x, int y, int z, @Nullable String name, UUID @Null
 
     @NotNull
     static StoredBlock of(int x, int y, int z, @NotNull PersistentDataContainer data) {
-        return new StoredBlock(x, y, z, text(data, CustomBlockKey.NAME), data.get(CustomBlockKey.DISPLAY_UUID, PersistentDataTypes.UUID_ARRAY),
+        return new StoredBlock(x, y, z, FormerNames.now(text(data, CustomBlockKey.NAME)), data.get(CustomBlockKey.DISPLAY_UUID, PersistentDataTypes.UUID_ARRAY),
                 data.get(CustomBlockKey.BLOCK_ROTATION, PersistentDataTypes.CUSTOM_BLOCK_ROTATION), data.getKeys().contains(CustomBlockKey.DISPLAY_SPAWN_COMMAND),
                 text(data, CustomBlockKey.RENDER), text(data, CustomBlockKey.SHIFT), text(data, CustomBlockKey.SETTINGS), text(data, CustomBlockKey.HITBOX),
                 text(data, CustomBlockKey.HITBOX_LAYOUT), entities(data, CustomBlockKey.INTERACTION_UUID), entities(data, CustomBlockKey.COLLISION_UUID),

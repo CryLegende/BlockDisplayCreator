@@ -2,6 +2,7 @@ package me.general_breddok.blockdisplaycreator.render;
 
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.util.Transformation;
+import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
@@ -44,6 +45,21 @@ import java.util.Locale;
  * <p>
  * The parts nearer to the horizontal line come back when the others are half way: each one stays above the axis, or under it,
  * which lets a client stop drawing it when it is out of sight.
+ * <p>
+ * Something that hangs: a lantern in the wind, a sign, a chest on its chain, a pendulum.
+ * <pre>
+ * spin:
+ *   parts: ["1-25"]
+ *   swing: 11.25           # turns back and forth by this many degrees each way, from how the model is drawn, instead of going round
+ *   period: 94             # ticks there and back
+ *   axis: y                # y (by def): twists around a vertical line. x or z: tips around that axis of the model
+ *   pivot: [0, 1, 0]       # what it hangs from, a point of the axis. By def where the block stands
+ *   glides: 3              # rotation packets each way for each part, 1 to 9: more is smoother. By def 3, as few as it takes not to
+ *                          # turn back abruptly
+ * </pre>
+ * The entities of its parts stand at the pivot and turn there: the parts go on true arcs around it, are moved by nothing else, and stay as
+ * the model draws them on a block hung on a wall or tipped. A rotation is sent in 256ths of a turn (1.40625 degrees): a swing that is a
+ * multiple of 2.8125 degrees is the most even.
  */
 final class Spin {
 
@@ -82,13 +98,34 @@ final class Spin {
      * For each part of a wheel, whether it comes back when the block is as at rest, a quarter of a turn from the others.
      */
     private final boolean[] late;
+    /**
+     * How far the parts turn each way when they go back and forth, in degrees; 0 when they go round and round.
+     */
+    final float swing;
+    /**
+     * What parts that go back and forth hang from, in the axes of the model at its scale: their entities stand there. Null for where the
+     * block does.
+     */
+    @Nullable
+    final Vector3f pivot;
+    /**
+     * Where a swing is at the start of each of its glides one way, and at the end of the last, from -1 to 1.
+     */
+    private final float[] turns;
 
     private Spin(int[] parts, int period, int step, Axis axis, boolean[] late) {
+        this(parts, period, step, axis, late, 0f, null, null);
+    }
+
+    private Spin(int[] parts, int period, int step, Axis axis, boolean[] late, float swing, @Nullable Vector3f pivot, float[] turns) {
         this.parts = parts;
         this.period = period;
         this.step = step;
         this.axis = axis;
         this.late = late;
+        this.swing = swing;
+        this.pivot = pivot;
+        this.turns = turns;
     }
 
     /**
@@ -114,6 +151,14 @@ final class Spin {
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("axis must be y (a carousel), x or z (a wheel), not " + section.get("axis"));
         }
+        if (section.contains("swing")) {
+            return swing(section, parts, Math.abs(period), axis, moved);
+        }
+        for (String key : new String[]{"pivot", "glides"}) {
+            if (section.contains(key)) {
+                throw new IllegalArgumentException(key + " is for parts that go back and forth: write how far, swing: 15 for instance");
+            }
+        }
         if (axis != Axis.Y) {
             if (period % 4 != 0) {
                 throw new IllegalArgumentException("the period of a wheel must be a multiple of 4 ticks, not " + period);
@@ -130,6 +175,69 @@ final class Spin {
             throw new IllegalArgumentException("step must be from 1 to " + MAX_STEP + " ticks and less than half the period, not " + section.get("step"));
         }
         return new Spin(parts, period, step, axis, null);
+    }
+
+    /**
+     * Parts that go back and forth. One way is cut in glides of the same length, slow, faster, then slow again by equal steps of speed,
+     * and the parts linger at each end: as little jolt as that many packets allow, and nothing is sent while they linger.
+     */
+    private static Spin swing(ConfigurationSection section, int[] parts, int period, Axis axis, boolean[] moved) {
+        float swing = DisplayAnimation.number(section.get("swing"), 0).floatValue();
+        float most = axis == Axis.Y ? 180f : 85f;
+        if (!(swing > 0 && swing <= most)) {
+            throw new IllegalArgumentException("swing must be a number of degrees each way, more than 0 and at most " + (int) most + " around " + axis.name().toLowerCase(Locale.ROOT)
+                    + ", not " + section.get("swing"));
+        }
+        for (int part : parts) {
+            if (moved[part]) {
+                throw new IllegalArgumentException("part " + part + " is moved by an animation, the look-at or the root of the model: a part that swings does nothing else");
+            }
+        }
+        if (section.contains("step")) {
+            throw new IllegalArgumentException("a swing has no step: glides says in how many it goes each way");
+        }
+        int half = period / 2;
+        boolean asked = section.contains("glides");
+        int glides = DisplayAnimation.number(section.get("glides"), half < 6 ? 1 : 3).intValue();
+        while (!asked && glideOf(half, glides) > MAX_STEP) {
+            // so slow that three would be longer than a client glides for
+            glides += 2;
+        }
+        int step = glides < 1 || asked && glides > 9 ? 0 : Math.min(MAX_STEP, glideOf(half, glides));
+        if (step < 1) {
+            throw new IllegalArgumentException("glides must be from 1 to 9, and fit in half the period (" + half + " ticks), not " + section.get("glides"));
+        }
+        Vector3f pivot = null;
+        if (section.get("pivot") != null) {
+            // written for the model at size 1, as those of the frames: it follows its scale
+            pivot = DisplayAnimation.vector(section.get("pivot"), "pivot").mul(me.general_breddok.blockdisplaycreator.file.config.loader.CustomBlockYamlFile.modelScale(
+                    section.getRoot() == null ? null : section.getRoot().get("scale")));
+        }
+        return new Spin(parts, half * 2, step, axis, null, swing, pivot, wayOf(glides));
+    }
+
+    /**
+     * Ticks each glide of a swing lasts: they share one way with a third of a glide of rest at its end.
+     */
+    private static int glideOf(int half, int glides) {
+        return glides < 1 ? 0 : 3 * half / (3 * glides + 1);
+    }
+
+    /**
+     * Where the glides of one way lead, from -1 to 1: 1, 2, 3, 2, 1 shares of the way for five of them.
+     */
+    static float[] wayOf(int glides) {
+        float[] turns = new float[glides + 1];
+        int shares = 0;
+        for (int i = 0; i < glides; i++) {
+            shares += Math.min(i + 1, glides - i);
+        }
+        int gone = 0;
+        for (int i = 0; i <= glides; i++) {
+            turns[i] = 2f * gone / shares - 1;
+            gone += Math.min(i + 1, glides - i);
+        }
+        return turns;
     }
 
     /**
@@ -162,21 +270,75 @@ final class Spin {
 
     /**
      * How far the parts have turned at a tick, in degrees: what is added to the yaw of their entities; for a wheel, how far around its
-     * axis.
+     * axis; for parts that go back and forth, how far from how the model draws them.
      */
     float angle(long tick) {
         int length = Math.abs(this.period);
+        if (swings()) {
+            int one = length / 2;
+            int since = (int) Math.floorMod(tick, (long) length);
+            float turn = turn(since % one);
+            return this.swing * (since < one ? turn : -turn);
+        }
         float turned = 360f * Math.floorMod(tick, (long) length) / length;
         return this.period > 0 ? turned : -turned;
+    }
+
+    /**
+     * Whether the parts are sent further at a tick (not those of a wheel, see {@link #left}): they glide from there for {@link #step} ticks.
+     */
+    boolean starts(long tick) {
+        if (!swings()) {
+            return tick % this.step == 0;
+        }
+        int since = (int) Math.floorMod(tick, (long) this.period / 2);
+        return since % this.step == 0 && since / this.step < this.turns.length - 1;
+    }
+
+    // ---------- Parts that go back and forth ----------
+
+    /**
+     * Whether the parts go back and forth rather than round and round.
+     */
+    boolean swings() {
+        return this.swing != 0;
+    }
+
+    /**
+     * Where a swing is some ticks after it left one end, from -1 to 1.
+     */
+    private float turn(int since) {
+        int glide = since / this.step;
+        if (glide >= this.turns.length - 1) {
+            return 1f;
+        }
+        return this.turns[glide] + (this.turns[glide + 1] - this.turns[glide]) * (since % this.step) / this.step;
+    }
+
+    /**
+     * What turns a part that goes back and forth from the axes of the model into those of its entity, turned by {@link #yaw()}.
+     */
+    Quaternionf setting() {
+        return this.axis == Axis.Z ? new Quaternionf().rotateY((float) (Math.PI / 2)) : new Quaternionf();
+    }
+
+    /**
+     * A pose of a part turned by a swing from how the model draws it, in the axes of the model but counted from the pivot.
+     */
+    Transformation swung(Transformation pose, float degrees) {
+        Transformation hung = this.pivot == null ? pose : new Transformation(new Vector3f(pose.getTranslation()).sub(this.pivot), pose.getLeftRotation(),
+                pose.getScale(), pose.getRightRotation());
+        // a yaw turns clockwise seen from above
+        return turned(hung, this.axis == Axis.Y ? new Quaternionf().rotateY((float) -Math.toRadians(degrees)) : turn(this.axis, degrees));
     }
 
     // ---------- A wheel ----------
 
     /**
-     * Whether the parts turn around an axis that lies flat.
+     * Whether the parts go round and round an axis that lies flat.
      */
     boolean wheel() {
-        return this.axis != Axis.Y;
+        return this.axis != Axis.Y && !swings();
     }
 
     /**

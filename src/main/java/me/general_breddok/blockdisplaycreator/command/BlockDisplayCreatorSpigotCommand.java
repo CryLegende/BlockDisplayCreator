@@ -90,6 +90,8 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
 
                     case "break" -> breakAt(sender, args);
 
+                    case "rename" -> rename(sender, args);
+
                     case "give" -> {
 
                         if (!sender.hasPermission(DefaultPermissions.BDC.Command.GIVE_CB)) {
@@ -460,6 +462,36 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
         Bukkit.getScheduler().runTask(this.plugin, placing);
     }
 
+    /**
+     * /bdc custom-block rename &lt;block&gt; &lt;new name&gt;
+     * <p>
+     * Renames the file of a custom block where it is. Its blocks, its items and the commands that say the name it had go on working, see
+     * {@link me.general_breddok.blockdisplaycreator.custom.block.FormerNames}.
+     */
+    private void rename(CommandSender sender, String[] args) {
+        if (!sender.hasPermission(DefaultPermissions.BDC.Command.RELOAD)) {
+            ChatUtil.sendMessage(sender, "&cYou do not have permission to use this command");
+            return;
+        }
+        if (args.length != 4 || !(this.plugin.getCustomBlockService().getStorage() instanceof me.general_breddok.blockdisplaycreator.custom.block.BDCCustomBlockConfigStorage storage)) {
+            ChatUtil.sendMessage(sender, "&6/bdc custom-block rename <block> <new name>");
+            return;
+        }
+        String now = args[3];
+        Bukkit.getScheduler().runTaskAsynchronously(this.plugin, () -> {
+            String file;
+            try {
+                file = storage.rename(args[2], now);
+            } catch (java.io.IOException | IllegalArgumentException e) {
+                String reason = e instanceof java.io.IOException ? "the file could not be renamed: " + e : e.getMessage();
+                Bukkit.getScheduler().runTask(this.plugin, () -> ChatUtil.sendMessage(sender, "&cNothing was renamed, " + reason));
+                return;
+            }
+            Bukkit.getScheduler().runTask(this.plugin, () -> storage.reloadAll(() -> this.plugin.filesRead(() ->
+                    ChatUtil.sendMessage(sender, "&e" + args[2] + "&a is now &e" + now + "&a (" + file + "). What still says the old name goes on working."))));
+        });
+    }
+
     private static final String BREAK_USAGE = "&6/bdc custom-block break <x> <y> <z> [world]";
 
     /**
@@ -615,18 +647,19 @@ public class BlockDisplayCreatorSpigotCommand implements TabExecutor {
                 StringUtil.copyPartialMatches(arg2, List.of(
                         "give",
                         "place",
-                        "break"
+                        "break",
+                        "rename"
                 ), result);
             } else if (arg1.equals("reload")) {
-                StringUtil.copyPartialMatches(arg2, blocksNames, result);
+                BlockNameSuggestions.of(arg2, blocksNames, result);
             }
         } else if (args.length == 3) {
             if (arg1.equals("erasecbdata")) {
                 if (player != null) {
                     StringUtil.copyPartialMatches(arg3, Collections.singletonList(lookingLocation.getBlockY() + " " + lookingLocation.getBlockZ()), result);
                 }
-            } else if (arg2.equals("give") || arg2.equals("place")) {
-                StringUtil.copyPartialMatches(arg3, blocksNames, result);
+            } else if (arg2.equals("give") || arg2.equals("place") || arg2.equals("rename")) {
+                BlockNameSuggestions.of(arg3, blocksNames, result);
             }
         } else if (args.length == 4) {
             if (arg1.equals("erasecbdata")) {

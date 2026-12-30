@@ -170,6 +170,12 @@ public final class IslandDecorations implements Listener {
      */
     public void filesRead() {
         this.counted = Counted.NONE;
+        // what was counted under a name its file no longer has
+        this.worlds.values().forEach(buckets -> buckets.values().forEach(bucket -> bucket.replaceAll((chunk, tally) -> {
+            DecorationTally renamed = tally.renamed();
+            this.dirty |= renamed != tally;
+            return renamed;
+        })));
         Bukkit.getScheduler().runTaskAsynchronously(this.plugin, this::countedNames);
     }
 

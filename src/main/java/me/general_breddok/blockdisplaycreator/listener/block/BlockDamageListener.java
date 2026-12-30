@@ -36,7 +36,8 @@ public class BlockDamageListener implements Listener {
         if (block.getType().getHardness() >= 0) {
             return;
         }
-        String blockName = new CustomBlockData(block, BlockDisplayCreator.getInstance()).get(CustomBlockKey.NAME, PersistentDataType.STRING);
+        String blockName = me.general_breddok.blockdisplaycreator.custom.block.FormerNames.now(
+                new CustomBlockData(block, BlockDisplayCreator.getInstance()).get(CustomBlockKey.NAME, PersistentDataType.STRING));
         if (blockName == null) {
             return;
         }

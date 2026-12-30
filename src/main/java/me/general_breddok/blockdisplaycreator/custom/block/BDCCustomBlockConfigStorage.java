@@ -20,6 +20,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -51,12 +52,14 @@ public class BDCCustomBlockConfigStorage implements CustomBlockStorage {
      * @param repository  the files they come from, null until they are read
      * @param conditional the custom blocks only some players are sent ({@code display.visible-if})
      * @param hoverNames  the name each shows while a player aims at it, for those that have one
+     * @param formerNames the names they had before their files were renamed, see {@link FormerNames}
      */
     private record Loaded(Map<String, AbstractCustomBlock> blocks, Map<String, List<String[]>> summonTexts, @Nullable CustomBlockRepository repository,
-                          Set<String> conditional, Map<String, String> hoverNames) {
+                          Set<String> conditional, Map<String, String> hoverNames, FormerNames.Names formerNames) {
 
-        static Loaded of(Map<String, AbstractCustomBlock> blocks, Map<String, List<String[]>> summonTexts, @Nullable CustomBlockRepository repository) {
-            Loaded loaded = new Loaded(blocks, summonTexts, repository, new HashSet<>(), new HashMap<>());
+        static Loaded of(Map<String, AbstractCustomBlock> blocks, Map<String, List<String[]>> summonTexts, @Nullable CustomBlockRepository repository,
+                         FormerNames.Names formerNames) {
+            Loaded loaded = new Loaded(blocks, summonTexts, repository, new HashSet<>(), new HashMap<>(), formerNames);
             if (repository != null) {
                 repository.getFiles().forEach(file -> loaded.tell(file.getName(), file));
             }
@@ -94,13 +97,13 @@ public class BDCCustomBlockConfigStorage implements CustomBlockStorage {
             } else {
                 summonTexts.put(name, texts);
             }
-            Loaded next = new Loaded(blocks, summonTexts, this.repository, new HashSet<>(this.conditional), new HashMap<>(this.hoverNames));
+            Loaded next = new Loaded(blocks, summonTexts, this.repository, new HashSet<>(this.conditional), new HashMap<>(this.hoverNames), this.formerNames);
             next.tell(name, block == null || this.repository == null ? null : this.repository.getFile(name));
             return next;
         }
     }
 
-    private volatile Loaded loaded = Loaded.of(Map.of(), Map.of(), null);
+    private volatile Loaded loaded = Loaded.of(Map.of(), Map.of(), null, FormerNames.inUse());
     private final Set<String> renamed = new HashSet<>();
     private final JavaPlugin plugin;
 
@@ -128,7 +131,7 @@ public class BDCCustomBlockConfigStorage implements CustomBlockStorage {
      * Whether only some players are sent the custom block of a name: its file has a {@code display.visible-if}.
      */
     public boolean isConditional(@NotNull String name) {
-        return this.loaded.conditional().contains(name);
+        return this.loaded.conditional().contains(FormerNames.now(name));
     }
 
     public boolean hasConditional() {
@@ -140,7 +143,7 @@ public class BDCCustomBlockConfigStorage implements CustomBlockStorage {
      */
     @Nullable
     public String getHoverName(@NotNull String name) {
-        return this.loaded.hoverNames().get(name);
+        return this.loaded.hoverNames().get(FormerNames.now(name));
     }
 
     // ---------- Reading ----------
@@ -188,6 +191,11 @@ public class BDCCustomBlockConfigStorage implements CustomBlockStorage {
 
     private Loaded read(List<String> problems) {
         Loaded before = this.loaded;
+        // before the files: the items they make are written the name their file had first
+        Map<String, String> lines = FormerNames.read(this.plugin.getDataFolder().toPath(), problems);
+        if (lines != null) {
+            FormerNames.use(FormerNames.resolved(lines, null, new ArrayList<>()));
+        }
         CustomBlockFileRepository repository = new CustomBlockFileRepository(this.plugin);
         Map<String, AbstractCustomBlock> blocks = new LinkedHashMap<>();
         Map<String, List<String[]>> summonTexts = new LinkedHashMap<>();
@@ -227,7 +235,9 @@ public class BDCCustomBlockConfigStorage implements CustomBlockStorage {
             problems.add(problem + ". The block " + name + " keeps what it had");
         });
         problems.addAll(repository.getProblems());
-        return Loaded.of(blocks, summonTexts, repository);
+
+        FormerNames.Names formerNames = lines == null ? FormerNames.inUse() : FormerNames.resolved(lines, blocks.keySet(), problems);
+        return Loaded.of(blocks, summonTexts, repository, formerNames);
     }
 
     @Override
@@ -255,7 +265,8 @@ public class BDCCustomBlockConfigStorage implements CustomBlockStorage {
      * @param onComplete run on the main thread afterwards (what is wrong in the file is already written in the console)
      * @throws NoSuchElementException when no custom block has this name
      */
-    public void read(@NotNull String name, @NotNull Consumer<Read> onComplete) throws NoSuchElementException {
+    public void read(@NotNull String asked, @NotNull Consumer<Read> onComplete) throws NoSuchElementException {
+        String name = FormerNames.now(asked);
         Loaded before = this.loaded;
         CustomBlockConfigurationFile file = before.repository() == null ? null : before.repository().getFile(name);
         if (file == null || !before.blocks().containsKey(name)) {
@@ -302,6 +313,42 @@ public class BDCCustomBlockConfigStorage implements CustomBlockStorage {
                 onComplete.accept(new Read(newBlock != null || gone, problems));
             });
         });
+    }
+
+    /**
+     * Renames the file of a custom block, and notes the name it had in {@link FormerNames}. The blocks are to be read again afterwards.
+     *
+     * @return the path of the file now, as the one who edits it knows it
+     * @throws IllegalArgumentException when the block is unknown or the new name cannot be given, in words for the one who asked
+     */
+    @NotNull
+    public String rename(@NotNull String asked, @NotNull String now) throws IOException {
+        String name = FormerNames.now(asked);
+        CustomBlockRepository repository = this.loaded.repository();
+        CustomBlockConfigurationFile file = repository == null ? null : repository.getFile(name);
+        if (file == null) {
+            throw new IllegalArgumentException("no custom block is named " + asked);
+        }
+        if (!now.matches("[a-z0-9_]{1,60}")) {
+            throw new IllegalArgumentException("a name takes lower case letters, digits and underscores only, not " + now);
+        }
+        for (String other : getNames()) {
+            // some file systems, and some plugins, do not tell capitals apart
+            if (other.equalsIgnoreCase(now) && !other.equals(name)) {
+                throw new IllegalArgumentException("a custom block is already named " + other);
+            }
+        }
+        if (now.equals(name)) {
+            throw new IllegalArgumentException("it is already named so");
+        }
+        Path from = Path.of(file.getPath());
+        Path to = from.resolveSibling(now + ".yml");
+        if (Files.exists(to) && !Files.isSameFile(from, to)) {
+            throw new IllegalArgumentException("there is already a file " + to.getFileName());
+        }
+        Files.move(from, to);
+        FormerNames.add(this.plugin.getDataFolder().toPath(), name, now);
+        return this.plugin.getDataFolder().toPath().relativize(to).toString().replace('\\', '/');
     }
 
     private void onMainThread(Runnable task) {
@@ -358,11 +405,14 @@ public class BDCCustomBlockConfigStorage implements CustomBlockStorage {
     // ---------- The custom blocks ----------
 
     /**
-     * The custom block of a name as the storage holds it, not a copy: to be read only.
+     * The custom block of a name, or of a name it had, as the storage holds it, not a copy: to be read only.
      */
     @Nullable
     public AbstractCustomBlock peek(@NotNull String name) {
-        return this.loaded.blocks().get(name);
+        Map<String, AbstractCustomBlock> blocks = this.loaded.blocks();
+        AbstractCustomBlock block = blocks.get(FormerNames.now(name));
+        // while a file just renamed is read
+        return block == null ? blocks.get(name) : block;
     }
 
     private synchronized void use(Loaded read) {
@@ -377,6 +427,8 @@ public class BDCCustomBlockConfigStorage implements CustomBlockStorage {
                 this.renamed.add(name);
             }
         }
+        // together with the files: a name is never asked of one without the other
+        FormerNames.use(read.formerNames());
         this.loaded = read;
     }
 
@@ -407,7 +459,7 @@ public class BDCCustomBlockConfigStorage implements CustomBlockStorage {
         if (!this.containsAbstractCustomBlock(name)) {
             throw new NoSuchElementException("Block named " + name + " does not exists in storage");
         }
-        replace(name, null, null);
+        replace(FormerNames.now(name), null, null);
     }
 
     @Override
@@ -424,7 +476,7 @@ public class BDCCustomBlockConfigStorage implements CustomBlockStorage {
 
     @Override
     public boolean containsAbstractCustomBlock(@NotNull String name) {
-        return this.loaded.blocks().containsKey(name);
+        return peek(name) != null;
     }
 
     @Override

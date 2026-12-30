@@ -124,7 +124,7 @@ public class BDCCustomBlockService implements CustomBlockService {
         // Fetch the abstract custom block from storage
         CustomBlockData customBlockData = new CustomBlockData(location.getBlock(), BlockDisplayCreator.getInstance());
 
-        String blockName = customBlockData.get(CustomBlockKey.NAME, PersistentDataType.STRING);
+        String blockName = FormerNames.now(customBlockData.get(CustomBlockKey.NAME, PersistentDataType.STRING));
 
         AbstractCustomBlock abstractCustomBlock = storage.getAbstractCustomBlock(blockName);
 
@@ -717,7 +717,7 @@ public class BDCCustomBlockService implements CustomBlockService {
         if (!customBlockData.has(CustomBlockKey.NAME) || !customBlockData.has(CustomBlockKey.BLOCK_ROTATION)) {
             return false;
         }
-        String name = customBlockData.get(CustomBlockKey.NAME, PersistentDataType.STRING);
+        String name = FormerNames.now(customBlockData.get(CustomBlockKey.NAME, PersistentDataType.STRING));
         AbstractCustomBlock held = peek(name);
         if (held == null) {
             return false;
@@ -899,7 +899,7 @@ public class BDCCustomBlockService implements CustomBlockService {
         }
         moveRigidly(collisions, base, from, to);
 
-        String name = data.get(CustomBlockKey.NAME, PersistentDataType.STRING);
+        String name = FormerNames.now(data.get(CustomBlockKey.NAME, PersistentDataType.STRING));
         AbstractCustomBlock abstractCustomBlock = name == null ? null : storage.getAbstractCustomBlock(name);
         CustomBlockRotation rotation = data.get(CustomBlockKey.BLOCK_ROTATION, PersistentDataTypes.CUSTOM_BLOCK_ROTATION);
         if (abstractCustomBlock == null || rotation == null) {
@@ -1203,7 +1203,7 @@ public class BDCCustomBlockService implements CustomBlockService {
         CustomBlockKey.DataHolder holder = CustomBlockKey.holder(entity);
         Location stored = holder.getLocation();
         return stored != null && stored.getBlockX() == x && stored.getBlockY() == y && stored.getBlockZ() == z
-                && (name == null || name.equals(holder.getName()));
+                && (name == null || FormerNames.now(name).equals(holder.getName()));
     }
 
     public static void removeWithPassengers(@NotNull Entity entity) {

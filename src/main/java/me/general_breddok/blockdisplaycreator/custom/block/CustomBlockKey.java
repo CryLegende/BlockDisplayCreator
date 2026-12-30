@@ -82,13 +82,15 @@ public interface CustomBlockKey {
         public String getName() {
             PersistentData<String> persistentData = new PersistentData<>(holder, TypeTokens.STRING);
 
-            return persistentData.get(NAME);
+            // the name its file has now, whatever name was written
+            return FormerNames.now(persistentData.get(NAME));
         }
 
         public DataHolder setName(@NotNull String name) {
             PersistentData<String> persistentData = new PersistentData<>(holder, TypeTokens.STRING);
 
-            persistentData.set(NAME, name);
+            // an item keeps the first name its file had: it stacks with those given before the file was renamed
+            persistentData.set(NAME, this.holder instanceof org.bukkit.inventory.meta.ItemMeta ? FormerNames.given(name) : name);
             return this;
         }
 

@@ -9,6 +9,7 @@ import me.general_breddok.blockdisplaycreator.custom.block.BDCCustomBlockService
 import me.general_breddok.blockdisplaycreator.custom.block.ChunkData;
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockKey;
 import me.general_breddok.blockdisplaycreator.custom.block.CustomBlockRotation;
+import me.general_breddok.blockdisplaycreator.custom.block.FormerNames;
 import me.general_breddok.blockdisplaycreator.custom.block.StoredBlock;
 import me.general_breddok.blockdisplaycreator.data.manager.PersistentDataTypes;
 import me.general_breddok.blockdisplaycreator.file.config.value.BooleanConfigValue;
@@ -687,10 +688,11 @@ public final class DisplayRenderer implements Listener {
      * be read, and while a worker reads it (see {@link #isReading}).
      */
     @Nullable
-    synchronized DisplayModel previewModel(String name) {
+    synchronized DisplayModel previewModel(String asked) {
         if (!isActive()) {
             return null;
         }
+        String name = FormerNames.now(asked);
         DisplayModel model = this.models.get(name);
         if (model == null && !isUnavailable(name)) {
             request(name, ModelReader.AT_ONCE);
@@ -702,7 +704,7 @@ public final class DisplayRenderer implements Listener {
      * Whether a worker reads the model of a custom block: it is there a tick or two later.
      */
     synchronized boolean isReading(String name) {
-        return this.reading.containsKey(name);
+        return this.reading.containsKey(FormerNames.now(name));
     }
 
     /**
@@ -1247,7 +1249,7 @@ public final class DisplayRenderer implements Listener {
      * Reads again how the custom block of a block is shown, after its data changed.
      */
     public void refresh(Block block) {
-        String name = new CustomBlockData(block, this.plugin).get(CustomBlockKey.NAME, PersistentDataType.STRING);
+        String name = FormerNames.now(new CustomBlockData(block, this.plugin).get(CustomBlockKey.NAME, PersistentDataType.STRING));
         if (name != null && isActive()) {
             readNow(name, false);
         }
@@ -1413,7 +1415,7 @@ public final class DisplayRenderer implements Listener {
             return null;
         }
         synchronized (this) {
-            return show(owner, read, model, where, size, only);
+            return show(owner, read, FormerNames.now(model), where, size, only);
         }
     }
 
@@ -1899,13 +1901,14 @@ public final class DisplayRenderer implements Listener {
             // a spinning part keeps turned as far as the spin has it
             Spin spin = placed.model.spin;
             boolean turning = spin != null && spin.turns(i) && placed.spins();
-            float[] facing = placed.facing(i, pose);
-            float turned = facing[0] + (turning && !spin.wheel() ? spin.angle(this.tick) : 0f);
+            float[] facing = turning && !spin.wheel() ? placed.facing(i, pose, spin.angle(this.tick)) : placed.facing(i, pose);
+            float turned = facing[0];
             float tilted = turning && spin.wheel() ? spin.pitch(spin.late(i), this.tick) : facing[1];
             if (carrier != null && placed.model.carried(i)) {
                 packets.add(this.nms.teleportPacket(placed.entityIds[i], carrier[0], carrier[1], carrier[2], turned, tilted));
             } else {
-                packets.add(this.nms.teleportPacket(placed.entityIds[i], pose[0], pose[1] - placed.sink(i), pose[2], turned, tilted));
+                double[] stand = placed.stand(i, pose);
+                packets.add(this.nms.teleportPacket(placed.entityIds[i], stand[0], stand[1], stand[2], turned, tilted));
             }
             if (boxed && elements.get(i).drawn()) {
                 List<?> box = placed.boxValues(this.nms, i);
@@ -1913,8 +1916,8 @@ public final class DisplayRenderer implements Listener {
                     packets.add(this.nms.dataPacket(placed.entityIds[i], box));
                 }
             }
-            // a wheel tipped, or stood up again, is sent otherwise
-            boolean rewheeled = boxed && spin != null && spin.wheel() && spin.turns(i);
+            // a wheel tipped, or stood up again, is sent otherwise; what hangs too
+            boolean rewheeled = boxed && spin != null && (spin.wheel() || spin.swings()) && spin.turns(i);
             if ((resized || elements.get(i).sink() > 0 || rewheeled) && this.nms.canAnimate()) {
                 // each part goes to its resting pose, multiplied by the new size, raised as much as it stands lower
                 // than the block; a loop corrects it at its next frame
@@ -2388,7 +2391,7 @@ public final class DisplayRenderer implements Listener {
         }
         List<String> changed = new ArrayList<>();
         for (String name : this.models.keySet()) {
-            if (!unchanged(name)) {
+            if (FormerNames.isFormer(name) || !unchanged(name)) {
                 changed.add(name);
             }
         }
@@ -3192,7 +3195,7 @@ public final class DisplayRenderer implements Listener {
      */
     private void read(Block block, Chunk chunk, List<PlacedDisplay> list) {
         CustomBlockData data = new CustomBlockData(block, this.plugin);
-        String name = data.get(CustomBlockKey.NAME, PersistentDataType.STRING);
+        String name = FormerNames.now(data.get(CustomBlockKey.NAME, PersistentDataType.STRING));
         UUID[] displays = data.get(CustomBlockKey.DISPLAY_UUID, PersistentDataTypes.UUID_ARRAY);
         CustomBlockRotation rotation = data.get(CustomBlockKey.BLOCK_ROTATION, PersistentDataTypes.CUSTOM_BLOCK_ROTATION);
         if (name == null || displays == null || rotation == null || data.has(CustomBlockKey.DISPLAY_SPAWN_COMMAND)) {
@@ -3400,7 +3403,8 @@ public final class DisplayRenderer implements Listener {
     private ModelReader.@Nullable Source source(String name) {
         // the definition held by the storage and the text of its commands: a copy would be written out as text again
         BDCCustomBlockConfigStorage storage = this.plugin.getCustomBlockService().getStorage() instanceof BDCCustomBlockConfigStorage config ? config : null;
-        AbstractCustomBlock definition = definition(name);
+        // a file that was renamed is read by the name it has now only
+        AbstractCustomBlock definition = FormerNames.isFormer(name) ? null : definition(name);
         if (definition == null) {
             this.unavailableModels.put(name, this.tick + MODEL_RETRY_PERIOD);
             return null;
@@ -3446,7 +3450,8 @@ public final class DisplayRenderer implements Listener {
      * @return null when it cannot be read
      */
     @Nullable
-    private DisplayModel readNow(@Nullable String name, boolean again) {
+    private DisplayModel readNow(@Nullable String asked, boolean again) {
+        String name = FormerNames.now(asked);
         if (name == null) {
             return null;
         }
@@ -3596,7 +3601,14 @@ public final class DisplayRenderer implements Listener {
                         iterator.remove();
                         hide(placed);
                         this.playing.remove(placed);
-                        this.waiting.computeIfAbsent(name, k -> new HashSet<>()).add(new ChunkTask(world.getKey(), placed.chunkX(), placed.chunkZ(), false));
+                        ChunkTask again = new ChunkTask(world.getKey(), placed.chunkX(), placed.chunkZ(), false);
+                        String now = FormerNames.now(name);
+                        if (this.models.containsKey(now)) {
+                            // its file was renamed, and read by its new name already
+                            this.tasks.add(again);
+                        } else {
+                            this.waiting.computeIfAbsent(now, k -> new HashSet<>()).add(again);
+                        }
                     }
                 }
                 if (list.isEmpty()) {
@@ -5167,7 +5179,7 @@ public final class DisplayRenderer implements Listener {
         Spin spin = placed.model.spin;
         if (spin != null && spin.wheel()) {
             wheel(placed, spin);
-        } else if (spin != null && this.tick % spin.step == 0 && !placed.viewers.isEmpty()) {
+        } else if (spin != null && spin.starts(this.tick) && !placed.viewers.isEmpty()) {
             // where the spin has them in a step: the clients glide there meanwhile
             Object packet = placed.spinPacket(this.nms, spin.angle((long) this.tick + spin.step));
             for (Viewer viewer : placed.viewers) {
