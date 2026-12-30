@@ -198,7 +198,7 @@ public final class FormerNames {
         Map<String, String> before = read(folder, new ArrayList<>());
         String items = before == null ? former : resolved(before, null, new ArrayList<>()).given().getOrDefault(former, former);
         // the name it takes is that of a file again
-        written.removeIf(line -> line.startsWith(now + ":"));
+        written.removeIf(line -> isLineOf(line, now));
         if (items.equals(now)) {
             // before the others: the first line of a file says what its items keep
             int first = 0;
@@ -207,9 +207,27 @@ public final class FormerNames {
             }
             written.add(first, now + ": " + now);
         }
-        written.add(former + ": " + now);
+        String line = former + ": " + now;
+        int own = 0;
+        while (own < written.size() && !isLineOf(written.get(own), former)) {
+            own++;
+        }
+        if (own < written.size()) {
+            // a file that had taken back the name its items keep: its line stays where it is, one name never has two
+            written.set(own, line);
+        } else {
+            written.add(line);
+        }
         Path next = folder.resolve(FILE + ".tmp");
         Files.write(next, written, StandardCharsets.UTF_8);
         Files.move(next, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    /**
+     * Whether a line of the file is the one of a name, quoted or not.
+     */
+    private static boolean isLineOf(String line, String name) {
+        String start = line.startsWith("'") || line.startsWith("\"") ? line.substring(1) : line;
+        return start.startsWith(name) && start.substring(name.length()).matches("['\"]?\\s*:.*");
     }
 }

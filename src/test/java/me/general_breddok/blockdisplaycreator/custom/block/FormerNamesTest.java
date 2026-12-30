@@ -105,6 +105,33 @@ class FormerNamesTest {
     }
 
     @Test
+    void aNameNeverHasTwoLines() throws IOException {
+        // renamed, renamed back, renamed again
+        Files.writeString(this.folder.resolve(FormerNames.FILE), "# a comment\n'4_CB12': nourriture_la_cb12\n");
+        FormerNames.add(this.folder, "casino_machine", "casino_essai");
+        FormerNames.add(this.folder, "casino_essai", "casino_machine");
+        FormerNames.add(this.folder, "casino_machine", "casino_essai");
+        assertEquals(List.of("# a comment", "casino_machine: casino_essai", "'4_CB12': nourriture_la_cb12"), Files.readAllLines(this.folder.resolve(FormerNames.FILE)));
+
+        // through two other names, back to the first one, then to a new one: the items keep the first
+        FormerNames.add(this.folder, "casino_essai", "casino_b");
+        FormerNames.add(this.folder, "casino_b", "casino_machine");
+        FormerNames.add(this.folder, "casino_machine", "casino_c");
+        FormerNames.add(this.folder, "nourriture_la_cb12", "nourriture_cb12");
+        List<String> written = Files.readAllLines(this.folder.resolve(FormerNames.FILE));
+        assertEquals(written.size(), written.stream().map(line -> line.replaceAll("['\"]|:.*", "")).distinct().count(), written.toString());
+        List<String> problems = new ArrayList<>();
+        FormerNames.use(FormerNames.resolved(FormerNames.read(this.folder, problems), Set.of("casino_c", "nourriture_cb12"), problems));
+        assertEquals(List.of(), problems);
+        for (String name : List.of("casino_machine", "casino_essai", "casino_b", "casino_c")) {
+            assertEquals("casino_c", FormerNames.now(name));
+            assertEquals("casino_machine", FormerNames.given(name));
+        }
+        assertEquals("nourriture_cb12", FormerNames.now("4_CB12"));
+        assertEquals("4_CB12", FormerNames.given("nourriture_cb12"));
+    }
+
+    @Test
     void blocksAreCountedUnderTheNameOfToday() {
         DecorationTally before = DecorationTally.of(Map.of("P_mario", 2, "peluche_mario", 1, "barrel", 1));
         FormerNames.use(FormerNames.resolved(Map.of("P_mario", "peluche_mario"), null, new ArrayList<>()));
